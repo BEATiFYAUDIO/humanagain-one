@@ -1,0 +1,34 @@
+Human Again — GitHub Pages custom domain
+
+Repository: https://github.com/BEATiFYAUDIO/humanagain-one
+GitHub Pages source: main branch, / (root)
+Canonical custom domain: humanagain.one
+
+Porkbun DNS changes
+Use the existing Porkbun nameservers; no nameserver transfer required.
+Remove/replace only parking records for the apex (@ / blank Host) and www.
+Current public DNS: apex resolves to207.207.210.107 and207.207.210.229; www is CNAME pixie.porkbun.com. Porkbun may display the parking apex as ALIAS rather than the flattened IP answers.
+
+Add these records (TTL600 or Auto):
+Type  Host       Answer
+A     @ / blank  185.199.108.153
+A     @ / blank  185.199.109.153
+A     @ / blank  185.199.110.153
+A     @ / blank  185.199.111.153
+CNAME www        beatifyaudio.github.io
+
+Do not include /humanagain-one/ in the CNAME target.
+Preserve unrelated MX, TXT, email and verification records.
+No wildcard record is necessary. Remove conflicting apex A/AAAA/ALIAS and www CNAME records only when replacing them with the above values.
+Porkbun also provides a GitHub Pages Quick DNS Config; review its changes before applying.
+
+After DNS propagation
+GitHub repository Settings -> Pages must show humanagain.one and a successful DNS check.
+Wait for GitHub's free certificate issuance, then enable Enforce HTTPS.
+Verify both https://humanagain.one/ and https://www.humanagain.one/; www should redirect to the canonical apex.
+No paid hosting or certificate purchase is required.
+The default github.io project URL redirects to the custom domain once configured, so it may temporarily reach the registrar parking page until DNS changes propagate.
+
+Official instructions
+https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/managing-a-custom-domain-for-your-github-pages-site
+https://kb.porkbun.com/article/64-how-to-connect-your-domain-to-github-pages
