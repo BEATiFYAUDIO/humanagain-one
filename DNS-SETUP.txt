@@ -4,12 +4,12 @@ Repository: https://github.com/BEATiFYAUDIO/humanagain-one
 GitHub Pages source: main branch, / (root)
 Canonical custom domain: humanagain.one
 
-Porkbun DNS changes
+Porkbun DNS changes — applied December 15, 2026
 Use the existing Porkbun nameservers; no nameserver transfer required.
 Remove/replace only parking records for the apex (@ / blank Host) and www.
-Current public DNS: apex resolves to207.207.210.107 and207.207.210.229; www is CNAME pixie.porkbun.com. Porkbun may display the parking apex as ALIAS rather than the flattened IP answers.
+Replaced root ALIAS pixie.porkbun.com with the four GitHub A records below. Added explicit www CNAME. Preserved the existing wildcard CNAME *.humanagain.one -> pixie.porkbun.com and all nameservers. No other DNS records existed. All four authoritative nameservers now return the required records.
 
-Add these records (TTL600 or Auto):
+Active records (TTL600):
 Type  Host       Answer
 A     @ / blank  185.199.108.153
 A     @ / blank  185.199.109.153
