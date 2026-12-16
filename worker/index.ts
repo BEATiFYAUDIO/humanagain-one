@@ -63,6 +63,14 @@ app.post('/api/auth/revoke-all',authenticated,csrf,async c=>{
 });
 
 app.get('/api/categories',async c=>c.json({items:(await c.env.DB.prepare('SELECT id,name FROM categories WHERE active=1 ORDER BY name').all()).results}));
+app.get('/api/hosts/:id',async c=>{
+  const hostId=c.req.param('id')!;
+  if(!/^host_[A-Za-z0-9_-]{3,100}$/.test(hostId))return c.json({error:'Host not found'},404);
+  const host=await c.env.DB.prepare('SELECT id,display_name,bio,status FROM hosts WHERE id=?').bind(hostId).first<{id:string;display_name:string;bio:string;status:string}>();
+  if(!host)return c.json({error:'Host not found'},404);
+  const experiences=host.status==='approved'?(await c.env.DB.prepare("SELECT id,title,description,location FROM experiences WHERE host_id=? AND status='published' ORDER BY created_at DESC LIMIT 20").bind(hostId).all()).results:[];
+  return c.json({host:{id:host.id,displayName:host.display_name,bio:host.bio},experiences});
+});
 app.get('/api/experiences',async c=>{
   const query=z.object({category:z.string().optional(),location:z.string().max(100).optional(),q:z.string().max(100).optional(),maxPrice:z.coerce.number().int().min(0).optional(),featured:z.enum(['true','false']).optional()}).safeParse(c.req.query());
   if(!query.success)return c.json({error:'Invalid filters'},400);
@@ -215,10 +223,16 @@ app.post('/api/host/payouts/account-session',csrf,async c=>{
   const authorized=await c.env.DB.prepare('SELECT 1 FROM payout_stepup_authorizations WHERE session_hash=? AND host_id=? AND expires_at>CURRENT_TIMESTAMP').bind(sessionHash,hostId).first();
   if(!authorized)return c.json({error:'Confirm your email before changing payout details',verificationRequired:true},428);
   if(!c.env.STRIPE_PUBLISHABLE_KEY?.startsWith('pk_test_'))return c.json({error:'Sandbox embedded payouts are not configured yet'},503);
-  const host=await c.env.DB.prepare('SELECT h.status,u.email,a.stripe_account_id,a.account_model FROM hosts h JOIN users u ON u.id=h.user_id LEFT JOIN connected_accounts a ON a.host_id=h.id WHERE h.id=?').bind(hostId).first<{status:string;email:string;stripe_account_id:string|null;account_model:string|null}>();
+  const host=await c.env.DB.prepare('SELECT h.status,h.display_name,h.bio,h.business_name,u.email,a.stripe_account_id,a.account_model FROM hosts h JOIN users u ON u.id=h.user_id LEFT JOIN connected_accounts a ON a.host_id=h.id WHERE h.id=?').bind(hostId).first<{status:string;display_name:string;bio:string;business_name:string|null;email:string;stripe_account_id:string|null;account_model:string|null}>();
   if(!host||host.status==='suspended')return c.json({error:'Host unavailable'},403);
   try{
     const client=stripe(c.env);
+    const profileUrl=`${c.env.FRONTEND_ORIGIN}/host-profile?id=${encodeURIComponent(hostId)}`;
+    const activities=await c.env.DB.prepare('SELECT title FROM experiences WHERE host_id=? ORDER BY created_at DESC LIMIT 3').bind(hostId).all<{title:string}>();
+    const offered=activities.results.map(item=>item.title.trim()).filter(Boolean).join(', ');
+    const bio=host.bio.trim().replace(/\s+/g,' ').slice(0,300);
+    const productDescription=`Human Again marketplace host offering in-person experiences${offered?` including ${offered.slice(0,180)}`:''}. Customers book tickets and pay Human Again.${bio?` Host description: ${bio}`:''}`;
+    const profile={business_url:profileUrl,product_description:productDescription,...(host.business_name?.trim()?{doing_business_as:host.business_name.trim()}: {})};
     let accountId:string|null=null;
     if(host.stripe_account_id&&host.account_model==='recipient'){
       const existing=await client.v2.core.accounts.retrieve(host.stripe_account_id,{include:['configuration.recipient']});
@@ -236,7 +250,7 @@ app.post('/api/host/payouts/account-session',csrf,async c=>{
       }
     }
     if(!accountId){
-      const account=await client.v2.core.accounts.create({contact_email:host.email,display_name:host.email.split('@')[0],identity:{country:'CA'},dashboard:'none',defaults:{responsibilities:{fees_collector:'application',losses_collector:'application'}},configuration:{recipient:{capabilities:{stripe_balance:{stripe_transfers:{requested:true}}}}},metadata:{humanagain_host_id:hostId},include:['configuration.recipient']},{idempotencyKey:`ha-recipient-v2-embedded-${hostId}`});
+      const account=await client.v2.core.accounts.create({contact_email:host.email,display_name:host.display_name,identity:{country:'CA'},dashboard:'none',defaults:{responsibilities:{fees_collector:'application',losses_collector:'application'},profile},configuration:{recipient:{capabilities:{stripe_balance:{stripe_transfers:{requested:true}}}}},metadata:{humanagain_host_id:hostId},include:['configuration.recipient']},{idempotencyKey:`ha-recipient-v2-embedded-${hostId}`});
       if(account.livemode)throw Error('Live Stripe account was returned; onboarding stopped');
       accountId=account.id;
     }
@@ -244,7 +258,7 @@ app.post('/api/host/payouts/account-session',csrf,async c=>{
     if(host.stripe_account_id&&host.stripe_account_id!==accountId)await c.env.DB.prepare("UPDATE connected_accounts SET stripe_account_id=?,account_model='recipient',charges_enabled=0,payouts_enabled=0,transfer_ready=0,details_submitted=0,updated_at=CURRENT_TIMESTAMP WHERE host_id=? AND stripe_account_id=? AND NOT EXISTS(SELECT 1 FROM payments p JOIN bookings b ON b.id=p.booking_id WHERE b.host_id=?)").bind(accountId,hostId,host.stripe_account_id,hostId).run();
     const saved=await c.env.DB.prepare("SELECT stripe_account_id,account_model FROM connected_accounts WHERE host_id=?").bind(hostId).first<{stripe_account_id:string;account_model:string}>();
     if(!saved||saved.account_model!=='recipient'||saved.stripe_account_id!==accountId)throw Error('Connected account could not be saved; contact Human Again');
-    const account=await client.v2.core.accounts.retrieve(accountId,{include:['configuration.recipient','defaults']});
+    const account=await client.v2.core.accounts.update(accountId,{display_name:host.display_name,defaults:{profile},include:['configuration.recipient','defaults']});
     if(account.livemode||account.dashboard!=='none'||account.defaults?.responsibilities?.requirements_collector!=='application')throw Error('Embedded account configuration is not eligible for platform-controlled onboarding');
     const accountSession=await client.accountSessions.create({account:accountId,components:{account_onboarding:{enabled:true,features:{external_account_collection:true,disable_stripe_user_authentication:true}}}});
     if(accountSession.livemode)throw Error('Live account session was returned; setup stopped');

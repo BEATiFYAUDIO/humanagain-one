@@ -5,7 +5,7 @@ const source = new URL('../', import.meta.url);
 const origin = 'https://humanagain-api-staging.humanagain-one.workers.dev';
 const files = [
   'index.html', 'styles.css', 'app.js', 'account.css',
-  'auth.html', 'auth.js', 'booking.html', 'host.html', 'host.js',
+  'auth.html', 'auth.js', 'booking.html', 'host.html', 'host.js', 'host-profile.html', 'host-profile.js',
   'admin.html', 'admin.js', 'ticket.html', 'ticket.js',
 ];
 
