@@ -163,7 +163,7 @@ app.post('/api/host/images',csrf,rateLimit('image-upload',20,3600),async c=>{
   else await c.env.DB.prepare('INSERT INTO experience_images(id,experience_id,object_key,alt_text,sort_order) VALUES(?,?,?,?,(SELECT COALESCE(MAX(sort_order),-1)+1 FROM experience_images WHERE experience_id=?))').bind(id('img'),experienceId,key,String(form.get('altText')||'Experience photo').slice(0,200),experienceId).run();
   return c.json({key},201);
 });
-app.post('/api/host/payouts/verify/request',csrf,rateLimit('payout-stepup',3,3600),async c=>{
+app.post('/api/host/payouts/verify/request',csrf,rateLimit('payout-stepup-host',3,3600,c=>c.get('user').hostId||c.get('user').id),async c=>{
   if(c.env.APP_ENV!=='staging')return c.json({error:'Embedded payout setup is available in staging only'},503);
   const sessionHash=await hash(getCookie(c,'ha_session')||'');
   const hostId=c.get('user').hostId;

@@ -24,7 +24,7 @@ bucket_name = "humanagain-production-images"
 
 [env.staging]
 name = "humanagain-api-staging"
-vars = { APP_ENV = "staging", FRONTEND_ORIGIN = "https://humanagain-api-staging.humanagain-one.workers.dev", PAYMENTS_ENABLED = "false", SETTLEMENTS_ENABLED = "false", EMAIL_DELIVERY_ENABLED = "false", STRIPE_PUBLISHABLE_KEY = "pk_test_51Un1LOHOv5rK1KHnOEO8gd5N4U2F5kMil4iETGzyVBNXrYoYp2uZkWDYUHqwnp0PTwIaWwjkqDMZOd8udmk4frQt001DDDPfKA" }
+vars = { APP_ENV = "staging", FRONTEND_ORIGIN = "https://humanagain-api-staging.humanagain-one.workers.dev", PAYMENTS_ENABLED = "false", SETTLEMENTS_ENABLED = "false", EMAIL_DELIVERY_ENABLED = "true", STRIPE_PUBLISHABLE_KEY = "pk_test_51Un1LOHOv5rK1KHnOEO8gd5N4U2F5kMil4iETGzyVBNXrYoYp2uZkWDYUHqwnp0PTwIaWwjkqDMZOd8udmk4frQt001DDDPfKA" }
 d1_databases = [{ binding = "DB", database_name = "humanagain-staging", database_id = "4b64e10d-d023-4ce7-99b2-7fb3ade305d6" }]
 r2_buckets = [{ binding = "IMAGES", bucket_name = "humanagain-staging-images" }]
 
