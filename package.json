@@ -5,6 +5,8 @@
   "engines": { "node": ">=22.19" },
   "scripts": {
     "dev": "wrangler dev --env development",
+    "build:staging": "node scripts/build-staging.mjs",
+    "deploy:staging": "npm run build:staging && wrangler deploy --env staging",
     "typecheck": "tsc --noEmit",
     "test": "python3 -m unittest discover -s tests",
     "db:local": "wrangler d1 migrations apply humanagain-development --local --env development"
