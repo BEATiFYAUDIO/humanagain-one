@@ -21,13 +21,19 @@ app.post('/api/auth/host-register',csrf,rateLimit('register',5,3600),async c=>{
   if(!parsed.success)return c.json({error:'Invalid registration'},400);
   const {email,name,displayName,bio,businessName}=parsed.data;
   const userId=id('usr'),hostId=id('host'),token=randomToken(),tokenId=id('auth');
+  const verificationUrl=`${c.env.FRONTEND_ORIGIN}/auth.html?verify=${token}`;
   try {await c.env.DB.batch([
     c.env.DB.prepare("INSERT INTO users(id,email,name,role) VALUES(?,?,?,'host')").bind(userId,email,name),
     c.env.DB.prepare('INSERT INTO hosts(id,user_id,display_name,bio,business_name) VALUES(?,?,?,?,?)').bind(hostId,userId,displayName,bio,businessName||null),
-    c.env.DB.prepare("INSERT INTO auth_tokens(id,user_id,email,purpose,token_hash,expires_at) VALUES(?,?,?,'verify',?,datetime('now','+24 hours'))").bind(tokenId,userId,email,await hash(token))
-  ]);}catch{return c.json({error:'Registration unavailable or email already exists'},409);}
-  await queueEmail(c.env,`verify:${tokenId}`,email,'host-registration',{name,url:`${c.env.FRONTEND_ORIGIN}/auth.html?verify=${token}`});
-  return c.json({ok:true},201);
+    c.env.DB.prepare("INSERT INTO auth_tokens(id,user_id,email,purpose,token_hash,expires_at) VALUES(?,?,?,'verify',?,datetime('now','+24 hours'))").bind(tokenId,userId,email,await hash(token)),
+    c.env.DB.prepare('INSERT INTO email_outbox(id,dedupe_key,to_email,template,payload_json) VALUES(?,?,?,?,?)').bind(id('mail'),`verify:${tokenId}`,email,'host-registration',JSON.stringify({name,url:verificationUrl}))
+  ]);}catch(error){
+    const existing=await c.env.DB.prepare('SELECT id FROM users WHERE email=? COLLATE NOCASE').bind(email).first().catch(()=>null);
+    if(existing)return c.json({error:'A registration already exists for this email. Please do not submit again; contact Human Again if you have not received a verification email.'},409);
+    console.error('host_registration_failed',error);
+    return c.json({error:'Registration could not be saved. Please try again shortly.'},503);
+  }
+  return c.json({ok:true,verificationEmailStatus:c.env.RESEND_API_KEY&&c.env.EMAIL_FROM?'queued':'pending_setup'},201);
 });
 app.post('/api/auth/verify',csrf,async c=>{
   const token=z.object({token:z.string().min(20)}).safeParse(await c.req.json().catch(()=>null));
