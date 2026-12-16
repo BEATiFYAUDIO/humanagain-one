@@ -133,7 +133,10 @@ app.post('/api/tickets/:token/complaints',csrf,rateLimit('complaint',5,3600),asy
 app.post('/api/stripe/webhook',handleStripeWebhook);
 app.post('/api/stripe/connect-webhook',handleConnectWebhook);
 
-app.use('/api/host/*',authenticated,requireRole('host'));
+app.use('/api/host/*',authenticated,requireRole('host'),async(c,next)=>{
+  c.header('Cache-Control','private, no-store');
+  await next();
+});
 app.get('/api/host/profile',async c=>{
   const user=c.get('user');
   const host=await c.env.DB.prepare('SELECT h.*,a.stripe_account_id,a.transfer_ready,a.payouts_enabled,a.details_submitted,a.account_model FROM hosts h LEFT JOIN connected_accounts a ON a.host_id=h.id WHERE h.id=?').bind(user.hostId).first();
@@ -276,11 +279,12 @@ app.get('/api/host/stripe/readiness',async c=>{
   if(!row)return c.json({connected:false,ready:false});
   if(row.account_model!=='recipient')return c.json({connected:true,ready:false,migrationRequired:true});
   const account=await stripe(c.env).v2.core.accounts.retrieve(row.stripe_account_id,{include:['configuration.recipient','requirements']});
+  if(account.livemode)throw Error('Live connected account returned for sandbox host readiness');
   const transfersReady=account.configuration?.recipient?.capabilities?.stripe_balance?.stripe_transfers?.status==='active';
   const payoutsEnabled=account.configuration?.recipient?.capabilities?.stripe_balance?.payouts?.status==='active';
   const ready=transfersReady&&payoutsEnabled;
-  await c.env.DB.prepare('UPDATE connected_accounts SET transfer_ready=?,payouts_enabled=?,details_submitted=?,updated_at=CURRENT_TIMESTAMP WHERE host_id=?').bind(Number(ready),Number(payoutsEnabled),Number(ready),c.get('user').hostId).run();
-  return c.json({connected:true,ready,payoutsEnabled,detailsSubmitted:ready,onboardingMode:account.dashboard,requirementsDue:(account.requirements?.entries?.length||0)>0});
+  await c.env.DB.prepare('UPDATE connected_accounts SET transfer_ready=?,payouts_enabled=?,details_submitted=?,updated_at=CURRENT_TIMESTAMP WHERE host_id=? AND stripe_account_id=?').bind(Number(ready),Number(payoutsEnabled),Number(ready),c.get('user').hostId,row.stripe_account_id).run();
+  return c.json({connected:true,ready,transfersReady,payoutsEnabled,detailsSubmitted:ready,onboardingMode:account.dashboard,requirementsDue:(account.requirements?.entries?.length||0)>0});
 });
 app.get('/api/host/payouts/history',async c=>{
   const rows=await c.env.DB.prepare("SELECT stripe_payout_id,amount_minor,currency,status,arrival_date,updated_at FROM connected_payouts WHERE host_id=? ORDER BY updated_at DESC LIMIT 30").bind(c.get('user').hostId).all();
