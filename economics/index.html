@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en-CA">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="theme-color" content="#203d32">
+<title>Human Again | Marketplace economics</title>
+<style>
+:root{--forest:#203d32;--deep:#142c23;--ink:#24342b;--paper:#f7f5ee;--white:#fffefa;--moss:#a8b69a;--sage:#879d73;--muted:#647268;--line:#d9ddd1;--rust:#ad5d45;--gold:#d5b47c;--soft:#e9eddf;--r:15px;--sans:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;--serif:Georgia,"Times New Roman",serif}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 var(--sans);font-variant-numeric:tabular-nums}button,input,select{font:inherit;color:inherit}button{cursor:pointer}button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid #78946a;outline-offset:4px}a{color:inherit}header{padding:20px max(5.5%,calc((100% - 1220px)/2));height:79px;background:var(--paper);border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:15px}.wordmark{font-size:31px;font-weight:800;letter-spacing:-2px;white-space:nowrap;line-height:1}.wordmark span{font-weight:400}.wordmark i{font-style:normal;color:var(--sage)}.headnote{font-size:13px;color:var(--muted);font-weight:550;text-align:right}.hero{background:var(--forest);color:var(--paper);padding:49px 0 43px}.wrap{width:min(1220px,89%);margin:auto}.hero .wrap{display:grid;grid-template-columns:1.5fr 1fr;gap:50px;align-items:end}.eyebrow{font-size:11px;font-weight:750;letter-spacing:2px;text-transform:uppercase;color:var(--sage);margin:0 0 14px}.hero .eyebrow{color:#cbd9b5}.hero h1{font:400 clamp(42px,5.4vw,74px)/.99 var(--serif);letter-spacing:-2.5px;margin:0}.hero h1 em{font-weight:400;color:#cbd9b5}.hero p:last-child{color:#dce5d5;max-width:360px;font-size:16px;margin:0 0 4px}
+main{padding:29px 0 54px}.toolbar{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:22px}.preset-group,.actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap}.toolbar-label{font-size:12px;font-weight:750;color:var(--muted);margin-right:5px}.pill{border:1px solid #c7cfc1;background:transparent;border-radius:6px;padding:8px 14px;font-weight:650;font-size:13px;transition:.15s}.pill:hover{background:#e4e9dd}.pill.active{background:var(--forest);color:white;border-color:var(--forest)}.actions button{padding:7px 11px;background:none;border:1px solid var(--line);border-radius:6px;font-size:12px}.actions button:hover{background:var(--soft)}.kpi-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:19px}.kpi{background:var(--white);border:1px solid var(--line);border-radius:var(--r);padding:19px 18px 16px;min-width:0}.kpi.dark{background:var(--forest);color:white;border-color:var(--forest)}.kpi .label{font-size:12px;color:var(--muted);font-weight:650;line-height:1.3}.kpi.dark .label,.kpi.dark .sub{color:#d2dfcb}.kpi strong{font-size:clamp(21px,2.65vw,35px);font-weight:700;letter-spacing:-1.4px;display:block;margin:7px 0 2px;overflow-wrap:anywhere;line-height:1.12}.sub{font-size:12px;color:var(--muted);line-height:1.4;min-height:17px}.neg{color:#ad5d45!important}.dark .neg{color:#ffd1c1!important}
+.model{display:grid;grid-template-columns:minmax(315px, .97fr) minmax(0,1.6fr);gap:19px;align-items:start}.panel{background:var(--white);border:1px solid var(--line);border-radius:var(--r);padding:23px;min-width:0}.panel h2{font:400 29px/1.12 var(--serif);letter-spacing:-.65px;margin:0 0 7px}.section-description{font-size:13px;color:var(--muted);margin:0 0 17px}.group{margin-top:19px;padding-top:16px;border-top:1px solid var(--line)}.group h3,.small-head{font-size:12px;font-weight:750;color:var(--forest);margin:0 0 12px;text-transform:uppercase;letter-spacing:1.15px}.control{margin:0 0 14px}.control:last-child{margin-bottom:0}.control-line{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:5px}.control-line label{font-size:13px;font-weight:630}.numberwrap{display:flex;align-items:center;justify-content:flex-end;gap:4px;color:var(--muted);font-size:12px}.numberwrap input{font-size:13px;text-align:right;width:87px;min-width:0;border:1px solid var(--line);border-radius:5px;background:#f9faf6;line-height:1.4;padding:4px 7px;font-weight:700;color:var(--forest);appearance:textfield}.numberwrap input::-webkit-inner-spin-button,.numberwrap input::-webkit-outer-spin-button{appearance:none;margin:0}.control input[type=range]{appearance:none;width:100%;height:7px;background:linear-gradient(to right,var(--sage) 0%,var(--sage) var(--fill,50%),#e2e7db var(--fill,50%),#e2e7db 100%);border-radius:8px;margin:8px 0 7px;cursor:pointer}.control input[type=range]::-webkit-slider-thumb{appearance:none;width:17px;height:17px;background:var(--forest);border-radius:100%;border:2px solid #fff;box-shadow:0 0 0 1px var(--forest)}.control input[type=range]::-moz-range-thumb{width:14px;height:14px;background:var(--forest);border-radius:100%;border:2px solid #fff;box-shadow:0 0 0 1px var(--forest)}.hint{font-size:11px;color:var(--muted);margin:2px 0 0}details{border-top:1px solid var(--line);padding-top:13px;margin-top:19px}summary{cursor:pointer;color:var(--forest);font-size:13px;font-weight:700;margin-bottom:12px}select{width:100%;background:var(--paper);border:1px solid #d1d8ca;padding:8px 10px;border-radius:6px;font-size:13px}
+.result-stack{display:grid;gap:19px}.result-title{display:flex;justify-content:space-between;gap:10px;align-items:baseline}.result-title .unit{font-size:11px;color:var(--muted);white-space:nowrap}.ledger{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:15px 0 3px}.metric{border:1px solid var(--line);background:#f9faf5;padding:14px;border-radius:10px;min-width:0}.metric .label{font-size:12px;font-weight:630;color:var(--muted)}.metric b{display:block;font-size:clamp(21px,2.6vw,29px);line-height:1.2;letter-spacing:-.9px;overflow-wrap:anywhere;margin:3px 0}.metric .sub{font-size:11px;min-height:0}.sharebar{display:flex;height:18px;border-radius:5px;margin:14px 0 10px;background:#e0e5d9;overflow:hidden}.sharebar span{transition:width .16s;display:block}.hostfill{background:var(--moss)}.platformfill{background:var(--forest)}.feefill{background:var(--gold)}.legend{display:flex;flex-wrap:wrap;gap:12px;font-size:11px;color:var(--muted);margin-bottom:8px}.legend i{width:10px;height:10px;border-radius:2px;display:inline-block;margin-right:4px;vertical-align:-1px}.split-row{display:flex;justify-content:space-between;gap:8px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line);font-size:13px}.split-row:last-child{border-bottom:0}.split-row b{white-space:nowrap}.split-row.total{font-weight:700; font-size:14px;color:var(--forest);padding-top:13px}.split-row .muted{color:var(--muted)}.bigvalue{font:700 26px/1.2 var(--sans);letter-spacing:-1px}.callout{background:#e8eedf;border:1px solid #d4dec9;border-radius:9px;padding:12px 14px;font-size:13px;line-height:1.5;margin-top:15px;color:#284634}.callout.bad{background:#f7e8e2;border-color:#ebc9bb;color:#8a4936}.annual{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}.annual>div{padding:12px 0;border-top:1px solid var(--line)}.annual small{font-size:12px;color:var(--muted)}.annual b{display:block;font-size:clamp(20px,2.2vw,29px);letter-spacing:-.7px}
+.sensitivity{margin-top:19px}.scenario-table{width:100%;border-collapse:collapse;margin-top:13px;text-align:right;font-size:13px}.scenario-table th{color:var(--muted);font-size:11px;font-weight:650;vertical-align:bottom}.scenario-table td,.scenario-table th{border-bottom:1px solid var(--line);padding:12px 8px}.scenario-table td:first-child,.scenario-table th:first-child{text-align:left}.scenario-table tbody tr:last-child td{border:0}.scenario-table tr.current{background:#edf2e6}.bar-label{display:grid;grid-template-columns:85px 1fr 90px;align-items:center;gap:12px;font-size:12px;margin:9px 0}.bar-track{background:#e3e9de;border-radius:4px;height:11px;display:flex;overflow:hidden}.bar-track span{background:var(--sage);border-radius:4px;display:block}.bar-label b{text-align:right}.notes{color:var(--muted);font-size:12px;margin:24px 0 0;line-height:1.65}.notes strong{color:var(--ink)}.notes a{text-decoration:underline;text-underline-offset:3px}.foot{border-top:1px solid var(--line);padding:22px 0;font-size:12px;color:var(--muted)}.foot .wrap{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
+@media(max-width:850px){.model{grid-template-columns:1fr}.hero .wrap{grid-template-columns:1fr;gap:19px}.hero p:last-child{max-width:600px}.kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.kpi strong{font-size:29px}.panel{padding:20px}.scenario-table{font-size:12px}.scenario-table td,.scenario-table th{padding:10px 5px}}
+@media(max-width:460px){header{height:65px;padding:14px 5.5%}.wordmark{font-size:27px}.headnote{font-size:11px}.hero{padding:35px 0}.hero h1{font-size:43px}.kpi{padding:14px 13px}.kpi strong{font-size:25px}.kpi .sub{font-size:11px}.panel{padding:17px}.ledger{gap:8px}.metric{padding:10px}.metric b{font-size:24px}.toolbar-label{width:100%}.pill{padding:7px 10px}.scenario-table td,.scenario-table th{padding:9px 3px;font-size:10.5px}.bar-label{grid-template-columns:65px 1fr 74px;gap:7px}.headnote{max-width:130px}.hero h1{letter-spacing:-1.8px}}
+@media print{body{background:white}.wrap{width:95%}header{padding:10px 2.5%;height:55px}.hero{padding:20px 0;print-color-adjust:exact}.hero h1{font-size:36px}.hero .wrap{grid-template-columns:1.5fr 1fr;gap:20px}.hero p:last-child{font-size:12px}.actions,.preset-group,input[type=range]{display:none!important}.kpi-grid{grid-template-columns:repeat(4,1fr)}.model{grid-template-columns:1fr 1.3fr;gap:10px}.panel{padding:12px;break-inside:avoid}.control{margin-bottom:5px}.group{margin-top:8px;padding-top:8px}.kpi,.metric,.sharebar,.bar-track,.callout{print-color-adjust:exact}.kpi strong{font-size:21px}.result-stack{gap:10px}.foot{display:none}}
+</style>
+</head>
+<body>
+<header><div class="wordmark" aria-label="Human Again">human<span>again</span><i>.</i></div><div class="headnote">Marketplace economics<br>Illustrative planning model · CAD</div></header>
+<section class="hero"><div class="wrap"><div><p class="eyebrow">The business behind real experiences</p><h1>Real experiences.<br><em>Real economics.</em></h1></div><p>Model a marketplace from its first host to a national network. Adjust the assumptions to see how bookings become revenue, host earnings and operating profit.</p></div></section>
+<main class="wrap">
+<div class="toolbar"><div class="preset-group" role="group" aria-label="Scale presets"><span class="toolbar-label">Scale scenarios</span><button class="pill active" data-preset="pilot" aria-pressed="true">Pilot</button><button class="pill" data-preset="city" aria-pressed="false">City</button><button class="pill" data-preset="regional" aria-pressed="false">Regional</button><button class="pill" data-preset="national" aria-pressed="false">National</button></div><div class="actions"><button id="reset" type="button">Reset model</button><button id="print" type="button">Print / PDF</button></div></div>
+<section class="kpi-grid" aria-label="Monthly performance">
+<article class="kpi"><div class="label">Gross ticket sales / month</div><strong id="gross">$0</strong><div class="sub" id="volumeSub"></div></article>
+<article class="kpi"><div class="label">Human Again revenue / month</div><strong id="revenue">$0</strong><div class="sub" id="takeSub"></div></article>
+<article class="kpi"><div class="label">Profit after selling costs / month</div><strong id="contribution">$0</strong><div class="sub" id="contributionSub"></div></article>
+<article class="kpi dark"><div class="label">Human Again profit / month</div><strong id="operating">$0</strong><div class="sub" id="operatingSub"></div></article>
+</section>
+<div class="model">
+<section class="panel" aria-labelledby="assumptions-title"><h2 id="assumptions-title">Model the marketplace</h2><p class="section-description">Adjust any slider or type an exact value. All amounts are CAD.</p>
+<div id="controls"></div>
+</section>
+<div class="result-stack" aria-live="polite" aria-atomic="false">
+<section class="panel"><div class="result-title"><h2>Where each ticket goes.</h2><span class="unit">Per admission, average</span></div><p class="section-description">Where each ticket dollar goes, before the host's own event costs.</p>
+<div class="ledger"><div class="metric"><div class="label">Customer pays</div><b id="unitTicket">$0</b><div class="sub" id="unitOrder"></div></div><div class="metric"><div class="label">Host receives</div><b id="unitHost">$0</b><div class="sub">Before their event costs</div></div><div class="metric"><div class="label">Human Again commission</div><b id="unitFee">$0</b><div class="sub" id="unitRate"></div></div><div class="metric"><div class="label">Stripe processing</div><b id="unitStripe">$0</b><div class="sub" id="unitPayer"></div></div></div>
+<div class="sharebar" role="img" id="allocationChart" aria-label="Ticket proceeds allocation"><span class="hostfill" id="hostBar"></span><span class="platformfill" id="commissionBar"></span><span class="feefill" id="stripeBar"></span></div>
+<div class="legend"><span><i class="hostfill"></i>Host proceeds</span><span><i class="platformfill"></i>Platform proceeds after Stripe, if applicable</span><span><i class="feefill"></i>Stripe fees</span></div>
+<div class="split-row"><span>Human Again commission</span><b id="unitRevenueLine">$0</b></div>
+<div class="split-row"><span>Platform-paid processing</span><b id="unitProcessingLine">−$0</b></div>
+<div class="split-row"><span>Other direct cost per ticket</span><b id="unitCostLine">−$0</b></div>
+<div class="split-row total"><span>Human Again earns per ticket after selling costs</span><b class="bigvalue" id="unitContribution">$0</b></div>
+</section>
+<section class="panel"><div class="result-title"><h2>Monthly economics</h2><span class="unit">Estimated</span></div>
+<div class="split-row"><span>Paid admissions</span><b id="sold"></b></div><div class="split-row"><span>Available seats</span><b id="capacity"></b></div><div class="split-row"><span>Estimated checkout transactions</span><b id="orders"></b></div>
+<div class="split-row"><span>Gross ticket sales (GMV)</span><b id="monthlyGross"></b></div><div class="split-row"><span>Host proceeds</span><b id="monthlyHosts"></b></div><div class="split-row"><span>All Stripe processing</span><b id="monthlyStripe"></b></div>
+<div class="split-row total"><span>Human Again commission revenue</span><b id="monthlyRevenue"></b></div><div class="split-row"><span>Platform-paid processing</span><b id="monthlyProcessing"></b></div><div class="split-row"><span>Other direct costs</span><b id="monthlyDirect"></b></div><div class="split-row"><span>Operating expenses</span><b id="monthlyFixed"></b></div><div class="split-row total"><span>Estimated operating profit</span><b class="bigvalue" id="monthlyProfit"></b></div>
+<div class="callout" role="status" id="breakEven"></div>
+<div class="annual"><div><small>Annual revenue at this pace</small><b id="annualRevenue"></b></div><div><small>Annual profit at this pace</small><b id="annualProfit"></b></div></div>
+</section>
+</div>
+</div>
+<section class="panel sensitivity"><h2>Scaling the marketplace</h2><p class="section-description">Hold pricing, utilization, and costs constant. Change active hosts to see the monthly economics. Operating expenses may need to rise as the business grows.</p><div id="scenarioBars" aria-label="Monthly platform revenue by host count"></div><table class="scenario-table"><thead><tr><th>Active hosts</th><th>Tickets / mo.</th><th>Ticket sales / mo.</th><th>Revenue / mo.</th><th>Profit / mo.</th></tr></thead><tbody id="scenarioRows"></tbody></table></section>
+<section class="notes"><strong>Assumptions and limitations.</strong> This is a live, editable financial model, not actual sales, a forecast of demand, or investment performance. All currency is Canadian dollars. Ticket prices and commissions exclude applicable taxes. Default Stripe rate of 2.9% + $0.30 per domestic card transaction is a published standard rate; the actual Connect configuration, processing fee payer and any additional charges must be verified. Adjust the processor, direct cost and operating-expense inputs as needed. Native ticketing has no third-party per-ticket licence fee; email, infrastructure, support and acquisition costs still exist. Monthly sales are rounded to whole tickets; checkout counts and per-order processing fees are estimated from mean admissions per checkout. Per-admission Stripe allocation is an average; actual booking fees and rounding vary. Refunds, disputes, insurance, taxes, host expenses and extraordinary costs are not separately modelled. Annual figures are run rates (monthly values × 12), not subscription ARR or guaranteed forecasts. <a href="https://stripe.com/en-ca/pricing" target="_blank" rel="noopener">Stripe Canada pricing</a> · <a href="https://stripe.com/en-ca/connect/pricing" target="_blank" rel="noopener">Connect pricing</a>.</section>
+</main><footer class="foot"><div class="wrap"><span>humanagain.one · Marketplace economics</span><span>Illustrative assumptions only · No customer or payment data</span></div></footer>
+<script>
+'use strict';
+const byId=id=>document.getElementById(id);
+const cad=new Intl.NumberFormat('en-CA',{style:'currency',currency:'CAD',currencyDisplay:'narrowSymbol',maximumFractionDigits:0});
+const money=new Intl.NumberFormat('en-CA',{style:'currency',currency:'CAD',currencyDisplay:'narrowSymbol',minimumFractionDigits:2,maximumFractionDigits:2});
+const integer=new Intl.NumberFormat('en-CA',{maximumFractionDigits:0});
+const pct=n=>Number.isFinite(n)?n.toFixed(1).replace(/\.0$/,'')+'%':'—';
+const defaults={hosts:1,events:2,seats:20,fill:75,price:65,commission:15,ticketsPerOrder:1,stripePercent:2.9,stripeFixed:.30,direct:0,fixed:25,payer:'host'};
+const presets={
+ pilot:{hosts:1,events:2,seats:20,fill:75,fixed:25},
+ city:{hosts:25,events:4,seats:20,fill:75,fixed:1500},
+ regional:{hosts:250,events:4,seats:20,fill:75,fixed:12000},
+ national:{hosts:2500,events:4,seats:20,fill:75,fixed:100000}
+};
+let state={...defaults},selectedPreset='pilot';
+const groups=[
+ {title:'Marketplace activity',fields:[
+ ['hosts','Active hosts',1,10000,1,'','', 'Hosts with scheduled experiences during the month.'],
+ ['events','Occurrences per host / month',1,40,1,'','', 'Average number of scheduled sessions.'],
+ ['seats','Capacity per occurrence',1,250,1,'','', 'Available admissions per session.'],
+ ['fill','Paid occupancy',0,100,1,'','%','Share of available seats sold.']]},
+ {title:'Ticket economics',fields:[
+ ['price','Average ticket price',1,500,1,'$','','Before tax; average paid ticket.'],
+ ['commission','Human Again commission',0,40,.5,'','%','Platform take rate on gross ticket sales.'],
+ ['ticketsPerOrder','Admissions per checkout',1,10,.5,'','','Average tickets purchased in one order.']]},
+ {title:'Operating costs',fields:[
+ ['direct','Other direct cost per ticket',0,10,.05,'$','','Native ticketing: email, support or other marginal cost.'],
+ ['fixed','Monthly operating expenses',0,250000,25,'$','','Hosting, tools, payroll, acquisition and overhead. The presets include illustrative costs.']]},
+ {title:'Processor assumptions',advanced:true,fields:[
+ ['stripePercent','Stripe percentage fee',0,10,.1,'','%','Canadian domestic cards default to 2.9%.'],
+ ['stripeFixed','Stripe flat fee / checkout',0,2,.01,'$','','Charged once per checkout, not once per ticket.']]}
+];
+function makeControl(f){
+ const [id,label,min,max,step,prefix,suffix,hint]=f;
+ const wrap=document.createElement('div');wrap.className='control';
+ wrap.innerHTML='<div class="control-line"><label for="'+id+'Num">'+label+'</label><div class="numberwrap">'+prefix+'<input id="'+id+'Num" type="number" min="'+min+'" max="'+max+'" step="'+step+'" inputmode="decimal" aria-label="'+label+'">'+suffix+'</div></div><input type="range" id="'+id+'Range" min="'+min+'" max="'+max+'" step="'+step+'" aria-label="'+label+'"><p class="hint" id="'+id+'Hint">'+hint+'</p>';
+ const range=wrap.querySelector('input[type=range]'),num=wrap.querySelector('input[type=number]');
+ range.setAttribute('aria-describedby',id+'Hint');
+ function sync(){
+  range.value=state[id];num.value=state[id];range.style.setProperty('--fill',((state[id]-min)/(max-min)*100)+'%');
+ }
+ range.addEventListener('input',()=>{state[id]=Number(range.value);sync();customize();render()});
+ num.addEventListener('input',()=>{if(num.value==='')return;const value=Number(num.value);if(Number.isFinite(value)&&value>=min&&value<=max){state[id]=value;range.value=value;range.style.setProperty('--fill',((value-min)/(max-min)*100)+'%');customize();render()}});
+ num.addEventListener('change',()=>{const v=num.value===''?state[id]:Math.max(min,Math.min(max,Number(num.value)));if(Number.isFinite(v)){state[id]=id==='hosts'||id==='events'||id==='seats'?Math.round(v):v;customize();sync();render()}});
+ controlsSync.push(sync);return wrap;
+}
+const controlsSync=[];
+for(const g of groups){
+ const el=document.createElement(g.advanced?'details':'div');
+ if(g.advanced){el.innerHTML='<summary>Stripe processing &amp; fee allocation</summary>'}
+ else{el.className='group';el.innerHTML='<h3>'+g.title+'</h3>'}
+ for(const f of g.fields)el.append(makeControl(f));
+ if(g.advanced){
+ const wrap=document.createElement('div');wrap.className='control';wrap.innerHTML='<div class="control-line"><label for="payer">Who pays Stripe processing?</label></div><select id="payer"><option value="host">Host pays (direct-charge assumption)</option><option value="platform">Human Again pays (sensitivity only)</option></select><p class="hint">Platform-paid scenario models fee sensitivity only; it is not a configured Connect charging flow.</p>';
+ const select=wrap.querySelector('select');select.addEventListener('change',()=>{state.payer=select.value;customize();render()}); controlsSync.push(()=>select.value=state.payer);el.append(wrap);
+ }byId('controls').append(el);
+}
+function roundCent(n){return Math.round(n+1e-8)}
+function calc(s){
+ const capacity=s.hosts*s.events*s.seats,tickets=Math.round(capacity*s.fill/100),orders=s.price>0?Math.ceil(tickets/s.ticketsPerOrder):0;
+ const priceCents=roundCent(s.price*100),grossCents=tickets*priceCents;
+ // Approximate the order sizes as evenly distributed integers. Round each fee to cents per order.
+ const small=orders?Math.floor(tickets/orders):0,largeCount=orders?tickets%orders:0,smallCount=orders-largeCount;
+ const fee=(count,rate,flat)=>roundCent(count*priceCents*rate/100+flat);
+ const revenueCents=smallCount*fee(small,s.commission,0)+largeCount*fee(small+1,s.commission,0);
+ const stripeCents=smallCount*fee(small,s.stripePercent,roundCent(s.stripeFixed*100))+largeCount*fee(small+1,s.stripePercent,roundCent(s.stripeFixed*100));
+ const gross=grossCents/100,revenue=revenueCents/100,stripe=stripeCents/100;
+ const stripePlatform=s.payer==='platform'?stripe:0,hosts=gross-revenue-(stripe-stripePlatform),direct=tickets*s.direct;
+ const profitBeforeFixed=revenue-stripePlatform-direct,profit=profitBeforeFixed-s.fixed;
+ return {capacity,tickets,orders,gross,revenue,stripe,stripePlatform,hosts,direct,profitBeforeFixed,profit};
+}
+function unit(s){
+ const orderCents=roundCent(s.price*100)*s.ticketsPerOrder;
+ const revenue=roundCent(orderCents*s.commission/100)/100/s.ticketsPerOrder;
+ const stripe=s.price>0?roundCent(orderCents*s.stripePercent/100+roundCent(s.stripeFixed*100))/100/s.ticketsPerOrder:0;
+ const processing=s.payer==='platform'?stripe:0,host=s.price-revenue-(stripe-processing);
+ return {revenue,stripe,processing,host,contribution:revenue-processing-s.direct};
+}
+function set(id,value){byId(id).textContent=value}
+function amount(id,n,fmt=cad){const elem=byId(id);elem.textContent=fmt.format(Math.abs(n)) ;if(n<0)elem.textContent='−'+elem.textContent;elem.classList.toggle('neg',n<-.00001)}
+function ratio(n,d){return d>0?pct(100*n/d):'—'}
+function updatePresets(){document.querySelectorAll('[data-preset]').forEach(btn=>{const active=btn.dataset.preset===selectedPreset;btn.classList.toggle('active',active);btn.setAttribute('aria-pressed',String(active))})}
+function customize(){selectedPreset='';updatePresets()}
+function applyPreset(name){state={...defaults,...presets[name]};selectedPreset=name;controlsSync.forEach(f=>f());updatePresets();render()}
+document.querySelectorAll('[data-preset]').forEach(btn=>btn.addEventListener('click',()=>applyPreset(btn.dataset.preset)));
+byId('reset').addEventListener('click',()=>applyPreset('pilot'));byId('print').addEventListener('click',()=>window.print());
+function render(){
+ const r=calc(state),u=unit(state);
+ amount('gross',r.gross);amount('revenue',r.revenue);amount('contribution',r.profitBeforeFixed);amount('operating',r.profit);
+ set('volumeSub',integer.format(r.tickets)+' tickets · '+integer.format(r.orders)+' checkouts');
+ set('takeSub',pct(state.commission)+' marketplace take rate');set('contributionSub',ratio(r.profitBeforeFixed,r.revenue)+' contribution margin');
+ set('operatingSub',ratio(r.profit,r.revenue)+' operating margin');
+ amount('unitTicket',state.price,money);amount('unitHost',u.host,money);amount('unitFee',u.revenue,money);amount('unitStripe',u.stripe,money);set('unitOrder',state.ticketsPerOrder+' admission(s) per checkout');set('unitRate',pct(state.commission)+' commission');set('unitPayer',state.payer==='host'?'Paid by host':'Paid by Human Again');
+ const parts=[u.host,u.revenue-u.processing,u.stripe];let denom=parts.reduce((a,b)=>a+Math.max(0,b),0);
+ ['hostBar','commissionBar','stripeBar'].forEach((id,i)=>byId(id).style.width=(denom>0?100*Math.max(0,parts[i])/denom:0)+'%');
+ byId('allocationChart').setAttribute('aria-label',parts.some(n=>n<0)?'Negative proceeds possible; bar shows positive allocations only.':'Per admission: host '+money.format(u.host)+', Human Again after applicable Stripe fees '+money.format(u.revenue-u.processing)+', Stripe '+money.format(u.stripe));
+ amount('unitRevenueLine',u.revenue,money);amount('unitProcessingLine',-u.processing,money);amount('unitCostLine',-state.direct,money);amount('unitContribution',u.contribution,money);
+ set('sold',integer.format(r.tickets));set('capacity',integer.format(r.capacity));set('orders',integer.format(r.orders));amount('monthlyGross',r.gross);amount('monthlyHosts',r.hosts);amount('monthlyStripe',r.stripe);amount('monthlyRevenue',r.revenue);amount('monthlyProcessing',-r.stripePlatform);amount('monthlyDirect',-r.direct);amount('monthlyFixed',-state.fixed);amount('monthlyProfit',r.profit);amount('annualRevenue',r.revenue*12);amount('annualProfit',r.profit*12);
+ let note='';
+ if(u.contribution<=0){note='No positive unit contribution at these assumptions. Adjust pricing, commission or costs before scaling.'}
+ else{const needed=Math.ceil(state.fixed/u.contribution),monthlyPerHost=state.events*state.seats*state.fill/100,hosts=monthlyPerHost>0?Math.ceil(needed/monthlyPerHost):null;
+ note='Approximate break-even: '+integer.format(needed)+' paid tickets / month'+(hosts!==null?' (~'+integer.format(hosts)+' active hosts at this occupancy)':'')+'. '+(r.profit>=0?'This scenario covers modelled operating expenses.':'This scenario is '+cad.format(-r.profit)+' below monthly operating break-even.')}
+ if(parts.some(n=>n<0))note+=' A party has negative per-ticket proceeds; allocation chart shows positive components only.';
+ let status=byId('breakEven');status.textContent=note;status.classList.toggle('bad',r.profit<0||u.contribution<=0||parts.some(n=>n<0));
+ const sizes=[1,10,100,1000,10000,state.hosts].filter((x,i,a)=>a.indexOf(x)===i).sort((a,b)=>a-b);
+ const results=sizes.map(h=>({h,...calc({...state,hosts:h})}));
+ const max=Math.max(1,...results.map(x=>x.revenue));const bars=byId('scenarioBars'),rows=byId('scenarioRows');bars.replaceChildren();rows.replaceChildren();
+ for(const x of results){
+ const bar=document.createElement('div');bar.className='bar-label';const tag=document.createElement('span');tag.textContent=integer.format(x.h)+' host'+(x.h===1?'':'s');const track=document.createElement('div');track.className='bar-track';const fill=document.createElement('span');fill.style.width=(100*x.revenue/max)+'%';track.append(fill);const val=document.createElement('b');val.textContent=cad.format(x.revenue);bar.append(tag,track,val);bars.append(bar);
+ const row=document.createElement('tr');row.classList.toggle('current',x.h===state.hosts);const cols=[integer.format(x.h)+(x.h===state.hosts?' •':''),integer.format(x.tickets),cad.format(x.gross),cad.format(x.revenue),(x.profit<0?'−':'')+cad.format(Math.abs(x.profit))];
+ cols.forEach((v,i)=>{const td=document.createElement('td');td.textContent=v;if(i===4&&x.profit<0)td.classList.add('neg');row.append(td)});rows.append(row);
+ }
+}
+controlsSync.forEach(f=>f());render();
+</script>
+</body>
+</html>
