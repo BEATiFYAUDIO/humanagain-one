@@ -9,7 +9,7 @@ import { createBooking, handleConnectWebhook, handleStripeWebhook, refundBooking
 import { stripe } from './stripe';
 import { reconcileHostTransfers, releaseHostEarnings, runSettlementEngine } from './payouts';
 import qrCode from 'qrcode-generator';
-import { processEmailOutbox, reconcilePayments, reconcileFulfillment, queueHostReminders, reconcilePaymentCosts } from './jobs';
+import { deliverEmailNow, processEmailOutbox, reconcilePayments, reconcileFulfillment, queueHostReminders, reconcilePaymentCosts } from './jobs';
 import { rateLimit } from './rate';
 import type { Env, Variables } from './types';
 
@@ -175,9 +175,12 @@ app.post('/api/host/payouts/verify/request',csrf,rateLimit('payout-stepup-host',
     c.env.DB.prepare('UPDATE payout_stepup_challenges SET used_at=CURRENT_TIMESTAMP WHERE host_id=? AND session_hash=? AND used_at IS NULL').bind(hostId,sessionHash),
     c.env.DB.prepare("INSERT INTO payout_stepup_challenges(id,host_id,session_hash,token_hash,expires_at) VALUES(?,?,?,?,datetime('now','+15 minutes'))").bind(challengeId,hostId,sessionHash,await hash(token))
   ]);
+  await c.env.DB.prepare("DELETE FROM email_outbox WHERE status IN ('pending','failed') AND dedupe_key IN (SELECT 'payout-stepup:'||id FROM payout_stepup_challenges WHERE host_id=? AND session_hash=? AND used_at IS NOT NULL)").bind(hostId,sessionHash).run();
   await queueEmail(c.env,`payout-stepup:${challengeId}`,row.email,'payout-stepup',{url:`${c.env.FRONTEND_ORIGIN}/host.html?payout_verify=${encodeURIComponent(token)}`});
   await audit(c.env,c.get('user').id,'payout.stepup.request','host',hostId);
-  return c.json({ok:true,delivery:c.env.EMAIL_DELIVERY_ENABLED==='true'?'queued':'staging_outbox'});
+  const delivery=await deliverEmailNow(c.env,`payout-stepup:${challengeId}`);
+  if(!delivery.accepted)return c.json({error:'The confirmation email could not be sent. Human Again will retry delivery automatically; please try again later if it does not arrive.',delivery:'failed',recipient:row.email},503);
+  return c.json({ok:true,delivery:'accepted',recipient:row.email});
 });
 app.post('/api/host/payouts/verify/confirm',csrf,async c=>{
   const parsed=z.object({token:z.string().min(32).max(256)}).strict().safeParse(await c.req.json().catch(()=>null));
@@ -189,6 +192,20 @@ app.post('/api/host/payouts/verify/confirm',csrf,async c=>{
   await c.env.DB.prepare("INSERT INTO payout_stepup_authorizations(session_hash,host_id,expires_at) VALUES(?,?,datetime('now','+10 minutes')) ON CONFLICT(session_hash) DO UPDATE SET host_id=excluded.host_id,expires_at=excluded.expires_at,created_at=CURRENT_TIMESTAMP").bind(sessionHash,hostId).run();
   await audit(c.env,c.get('user').id,'payout.stepup.confirm','host',hostId);
   return c.json({ok:true});
+});
+app.get('/api/host/payouts/verify/status',async c=>{
+  if(c.env.APP_ENV!=='staging')return c.json({error:'Payout email status is available in staging only'},503);
+  const row=await c.env.DB.prepare("SELECT m.to_email,m.status,m.sent_at,m.last_error,m.resend_email_id FROM email_outbox m JOIN payout_stepup_challenges ch ON m.dedupe_key='payout-stepup:'||ch.id WHERE ch.host_id=? ORDER BY m.rowid DESC LIMIT 1").bind(c.get('user').hostId).first<{to_email:string;status:string;sent_at:string|null;last_error:string|null;resend_email_id:string|null}>();
+  if(!row)return c.json({delivery:'not_requested'});
+  let providerStatus:string|null=null;
+  if(row.resend_email_id&&c.env.RESEND_API_KEY){
+    try{
+      const response=await fetch(`https://api.resend.com/emails/${encodeURIComponent(row.resend_email_id)}`,{headers:{Authorization:`Bearer ${c.env.RESEND_API_KEY}`}});
+      if(response.ok){const email=await response.json() as {last_event?:string};providerStatus=email.last_event||null;}
+    }catch(error){console.error('payout_email_status_failed',{message:error instanceof Error?error.message:'unknown'});}
+  }
+  c.header('Cache-Control','private, no-store');
+  return c.json({delivery:row.status,recipient:row.to_email,acceptedAt:row.sent_at,providerStatus,error:row.status==='failed'?row.last_error:null});
 });
 app.post('/api/host/payouts/account-session',csrf,async c=>{
   if(c.env.APP_ENV!=='staging')return c.json({error:'Embedded payout setup is available in staging only'},503);

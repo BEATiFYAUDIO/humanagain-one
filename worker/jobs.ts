@@ -19,20 +19,33 @@ function template(type:string,data:Record<string,unknown>) {
   else throw new Error(`Unknown email template ${type}`);
   return {subject,html:`<!doctype html><html><body style="font-family:system-ui;color:#203d32;max-width:600px;margin:auto"><h1>humanagain.</h1>${body}<p>Real people. Real places. Real experiences.</p></body></html>`};
 }
+type OutboxRow={id:string;dedupe_key:string;to_email:string;template:string;payload_json:string;attempts:number;status:string};
+async function deliverEmailRow(env:Env,row:OutboxRow):Promise<{accepted:boolean;error?:string;resendId?:string}>{
+  if(row.status==='sent')return {accepted:true};
+  if(env.EMAIL_DELIVERY_ENABLED!=='true'||!env.RESEND_API_KEY||!env.EMAIL_FROM)return {accepted:false,error:'Email delivery is not configured'};
+  try{
+    const rendered=template(row.template,JSON.parse(row.payload_json));
+    const response=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:`Bearer ${env.RESEND_API_KEY}`,'Content-Type':'application/json','Idempotency-Key':row.dedupe_key},body:JSON.stringify({from:env.EMAIL_FROM,to:[row.to_email],subject:rendered.subject,html:rendered.html})});
+    const result=await response.json().catch(()=>null) as {id?:string;name?:string;message?:string}|null;
+    if(!response.ok)throw new Error(`Resend ${response.status}${result?.name?` (${result.name})`:''}${result?.message?`: ${result.message.slice(0,200)}`:''}`);
+    if(!result?.id)throw new Error('Resend accepted the request without an email ID');
+    await env.DB.prepare("UPDATE email_outbox SET status='sent',sent_at=CURRENT_TIMESTAMP,attempts=attempts+1,last_error=NULL,resend_email_id=? WHERE id=?").bind(result.id,row.id).run();
+    return {accepted:true,resendId:result.id};
+  }catch(error){
+    const reason=error instanceof Error?error.message:'Unknown email delivery error';
+    const delay=Math.min(3600,60*2**row.attempts);
+    await env.DB.prepare("UPDATE email_outbox SET status='failed',attempts=attempts+1,last_error=?,next_attempt_at=datetime('now',?) WHERE id=?").bind(reason,`+${delay} seconds`,row.id).run();
+    return {accepted:false,error:reason};
+  }
+}
+export async function deliverEmailNow(env:Env,dedupeKey:string){
+  const row=await env.DB.prepare('SELECT id,dedupe_key,to_email,template,payload_json,attempts,status FROM email_outbox WHERE dedupe_key=?').bind(dedupeKey).first<OutboxRow>();
+  return row?deliverEmailRow(env,row):{accepted:false,error:'Email was not queued'};
+}
 export async function processEmailOutbox(env:Env) {
   if(env.EMAIL_DELIVERY_ENABLED!=='true'||!env.RESEND_API_KEY||!env.EMAIL_FROM)return;
-  const rows=await env.DB.prepare("SELECT id,dedupe_key,to_email,template,payload_json,attempts FROM email_outbox WHERE status IN ('pending','failed') AND next_attempt_at<=CURRENT_TIMESTAMP AND attempts<8 ORDER BY next_attempt_at LIMIT 20").all<{id:string;dedupe_key:string;to_email:string;template:string;payload_json:string;attempts:number}>();
-  for(const row of rows.results){
-    try{
-      const rendered=template(row.template,JSON.parse(row.payload_json));
-      const response=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:`Bearer ${env.RESEND_API_KEY}`,'Content-Type':'application/json','Idempotency-Key':row.dedupe_key},body:JSON.stringify({from:env.EMAIL_FROM,to:[row.to_email],subject:rendered.subject,html:rendered.html})});
-      if(!response.ok)throw new Error(`Resend ${response.status}`);
-      await env.DB.prepare("UPDATE email_outbox SET status='sent',sent_at=CURRENT_TIMESTAMP,attempts=attempts+1,last_error=NULL WHERE id=?").bind(row.id).run();
-    }catch(error){
-      const delay=Math.min(3600,60*2**row.attempts);
-      await env.DB.prepare("UPDATE email_outbox SET status='failed',attempts=attempts+1,last_error=?,next_attempt_at=datetime('now',?) WHERE id=?").bind(error instanceof Error?error.message:'unknown',`+${delay} seconds`,row.id).run();
-    }
-  }
+  const rows=await env.DB.prepare("SELECT id,dedupe_key,to_email,template,payload_json,attempts,status FROM email_outbox WHERE status IN ('pending','failed') AND next_attempt_at<=CURRENT_TIMESTAMP AND attempts<8 ORDER BY next_attempt_at LIMIT 20").all<OutboxRow>();
+  for(const row of rows.results)await deliverEmailRow(env,row);
 }
 export async function reconcilePayments(env:Env) {
   if(env.PAYMENTS_ENABLED!=='true'||!env.STRIPE_SECRET_KEY)return;
