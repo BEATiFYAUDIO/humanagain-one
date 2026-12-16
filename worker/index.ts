@@ -220,14 +220,18 @@ app.get('/api/host/payouts/verify/status',async c=>{
 });
 app.post('/api/host/payouts/account-session',csrf,async c=>{
   if(c.env.APP_ENV!=='staging')return c.json({error:'Embedded payout setup is available in staging only'},503);
+  const request=z.object({mode:z.enum(['onboarding','manage']).optional()}).strict().safeParse(await c.req.json().catch(()=>null));
+  if(!request.success)return c.json({error:'Invalid payout request'},400);
+  const mode=request.data.mode||'onboarding';
   const hostId=c.get('user').hostId;
   if(!hostId)return c.json({error:'Host profile not found'},403);
   const sessionHash=await hash(getCookie(c,'ha_session')||'');
   const authorized=await c.env.DB.prepare('SELECT 1 FROM payout_stepup_authorizations WHERE session_hash=? AND host_id=? AND expires_at>CURRENT_TIMESTAMP').bind(sessionHash,hostId).first();
   if(!authorized)return c.json({error:'Confirm your email before changing payout details',verificationRequired:true},428);
   if(!c.env.STRIPE_PUBLISHABLE_KEY?.startsWith('pk_test_'))return c.json({error:'Sandbox embedded payouts are not configured yet'},503);
-  const host=await c.env.DB.prepare('SELECT h.status,h.display_name,h.bio,h.business_name,u.email,a.stripe_account_id,a.account_model FROM hosts h JOIN users u ON u.id=h.user_id LEFT JOIN connected_accounts a ON a.host_id=h.id WHERE h.id=?').bind(hostId).first<{status:string;display_name:string;bio:string;business_name:string|null;email:string;stripe_account_id:string|null;account_model:string|null}>();
-  if(!host||host.status==='suspended')return c.json({error:'Host unavailable'},403);
+    const host=await c.env.DB.prepare('SELECT h.status,h.display_name,h.bio,h.business_name,u.email,a.stripe_account_id,a.account_model FROM hosts h JOIN users u ON u.id=h.user_id LEFT JOIN connected_accounts a ON a.host_id=h.id WHERE h.id=?').bind(hostId).first<{status:string;display_name:string;bio:string;business_name:string|null;email:string;stripe_account_id:string|null;account_model:string|null}>();
+    if(!host||host.status==='suspended')return c.json({error:'Host unavailable'},403);
+    if(mode==='manage'&&(!host.stripe_account_id||host.account_model!=='recipient'))return c.json({error:'Payout account is not ready to manage'},409);
   try{
     const client=stripe(c.env);
     const profileUrl=`${c.env.FRONTEND_ORIGIN}/host-profile?id=${encodeURIComponent(hostId)}`;
@@ -263,10 +267,16 @@ app.post('/api/host/payouts/account-session',csrf,async c=>{
     if(!saved||saved.account_model!=='recipient'||saved.stripe_account_id!==accountId)throw Error('Connected account could not be saved; contact Human Again');
     const account=await client.v2.core.accounts.update(accountId,{display_name:host.display_name,defaults:{profile},include:['configuration.recipient','defaults']});
     if(account.livemode||account.dashboard!=='none'||account.defaults?.responsibilities?.requirements_collector!=='application')throw Error('Embedded account configuration is not eligible for platform-controlled onboarding');
-    const accountSession=await client.accountSessions.create({account:accountId,components:{account_onboarding:{enabled:true,features:{external_account_collection:true,disable_stripe_user_authentication:true}}}});
+    if(mode==='manage'&&(
+      account.configuration?.recipient?.capabilities?.stripe_balance?.stripe_transfers?.status!=='active'||
+      account.configuration?.recipient?.capabilities?.stripe_balance?.payouts?.status!=='active'
+    ))return c.json({error:'Payout verification must be complete before managing account details'},409);
+    const features={external_account_collection:true,disable_stripe_user_authentication:true};
+    const components=mode==='manage'?{account_management:{enabled:true,features}}:{account_onboarding:{enabled:true,features}};
+    const accountSession=await client.accountSessions.create({account:accountId,components});
     if(accountSession.livemode)throw Error('Live account session was returned; setup stopped');
     c.header('Cache-Control','private, no-store');
-    return c.json({clientSecret:accountSession.client_secret,publishableKey:c.env.STRIPE_PUBLISHABLE_KEY,accountStatus:'sandbox'});
+    return c.json({clientSecret:accountSession.client_secret,publishableKey:c.env.STRIPE_PUBLISHABLE_KEY,accountStatus:'sandbox',mode});
   }catch(error){
     const code=typeof error==='object'&&error!==null&&'code'in error?String(error.code):'unknown';
     console.error('host_embedded_onboarding_failed',{hostId,code,message:error instanceof Error?error.message:'unknown'});
@@ -284,7 +294,15 @@ app.get('/api/host/stripe/readiness',async c=>{
   const payoutsEnabled=account.configuration?.recipient?.capabilities?.stripe_balance?.payouts?.status==='active';
   const ready=transfersReady&&payoutsEnabled;
   await c.env.DB.prepare('UPDATE connected_accounts SET transfer_ready=?,payouts_enabled=?,details_submitted=?,updated_at=CURRENT_TIMESTAMP WHERE host_id=? AND stripe_account_id=?').bind(Number(ready),Number(payoutsEnabled),Number(ready),c.get('user').hostId,row.stripe_account_id).run();
-  return c.json({connected:true,ready,transfersReady,payoutsEnabled,detailsSubmitted:ready,onboardingMode:account.dashboard,requirementsDue:(account.requirements?.entries?.length||0)>0});
+  let bankAccount:{bankName:string;last4:string;currency:string}|null=null;
+  if(ready){
+    try{
+      const methods=await stripe(c.env).accounts.listExternalAccounts(row.stripe_account_id,{object:'bank_account',limit:10});
+      const bank=methods.data.find(item=>item.object==='bank_account'&&item.default_for_currency);
+      if(bank&&bank.object==='bank_account')bankAccount={bankName:bank.bank_name||'Bank account',last4:bank.last4,currency:bank.currency.toUpperCase()};
+    }catch(error){console.error('host_bank_summary_failed',{hostId:c.get('user').hostId,message:error instanceof Error?error.message:'unknown'});}
+  }
+  return c.json({connected:true,ready,transfersReady,payoutsEnabled,detailsSubmitted:ready,onboardingMode:account.dashboard,requirementsDue:(account.requirements?.entries?.length||0)>0,bankAccount});
 });
 app.get('/api/host/payouts/history',async c=>{
   const rows=await c.env.DB.prepare("SELECT stripe_payout_id,amount_minor,currency,status,arrival_date,updated_at FROM connected_payouts WHERE host_id=? ORDER BY updated_at DESC LIMIT 30").bind(c.get('user').hostId).all();
