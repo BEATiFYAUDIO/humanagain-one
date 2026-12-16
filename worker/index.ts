@@ -33,7 +33,7 @@ app.post('/api/auth/host-register',csrf,rateLimit('register',5,3600),async c=>{
     console.error('host_registration_failed',error);
     return c.json({error:'Registration could not be saved. Please try again shortly.'},503);
   }
-  return c.json({ok:true,verificationEmailStatus:c.env.RESEND_API_KEY&&c.env.EMAIL_FROM?'queued':'pending_setup'},201);
+  return c.json({ok:true,verificationEmailStatus:c.env.EMAIL_DELIVERY_ENABLED==='true'&&c.env.RESEND_API_KEY&&c.env.EMAIL_FROM?'queued':'pending_setup'},201);
 });
 app.post('/api/auth/verify',csrf,async c=>{
   const token=z.object({token:z.string().min(20)}).safeParse(await c.req.json().catch(()=>null));
