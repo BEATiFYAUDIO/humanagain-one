@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import { getCookie } from 'hono/cookie';
 import { z } from 'zod';
 import { authenticated, completeLogin, csrf, logout, requestLogin, requireRole } from './auth';
 import { hash, id, randomToken } from './crypto';
@@ -162,43 +163,80 @@ app.post('/api/host/images',csrf,rateLimit('image-upload',20,3600),async c=>{
   else await c.env.DB.prepare('INSERT INTO experience_images(id,experience_id,object_key,alt_text,sort_order) VALUES(?,?,?,?,(SELECT COALESCE(MAX(sort_order),-1)+1 FROM experience_images WHERE experience_id=?))').bind(id('img'),experienceId,key,String(form.get('altText')||'Experience photo').slice(0,200),experienceId).run();
   return c.json({key},201);
 });
-app.post('/api/host/stripe/onboarding',csrf,async c=>{
+app.post('/api/host/payouts/verify/request',csrf,rateLimit('payout-stepup',3,3600),async c=>{
+  if(c.env.APP_ENV!=='staging')return c.json({error:'Embedded payout setup is available in staging only'},503);
+  const sessionHash=await hash(getCookie(c,'ha_session')||'');
   const hostId=c.get('user').hostId;
   if(!hostId)return c.json({error:'Host profile not found'},403);
+  const row=await c.env.DB.prepare('SELECT u.email FROM hosts h JOIN users u ON u.id=h.user_id WHERE h.id=?').bind(hostId).first<{email:string}>();
+  if(!row)return c.json({error:'Host profile not found'},404);
+  const token=randomToken(), challengeId=id('payoutverify');
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE payout_stepup_challenges SET used_at=CURRENT_TIMESTAMP WHERE host_id=? AND session_hash=? AND used_at IS NULL').bind(hostId,sessionHash),
+    c.env.DB.prepare("INSERT INTO payout_stepup_challenges(id,host_id,session_hash,token_hash,expires_at) VALUES(?,?,?,?,datetime('now','+15 minutes'))").bind(challengeId,hostId,sessionHash,await hash(token))
+  ]);
+  await queueEmail(c.env,`payout-stepup:${challengeId}`,row.email,'payout-stepup',{url:`${c.env.FRONTEND_ORIGIN}/host.html?payout_verify=${encodeURIComponent(token)}`});
+  await audit(c.env,c.get('user').id,'payout.stepup.request','host',hostId);
+  return c.json({ok:true,delivery:c.env.EMAIL_DELIVERY_ENABLED==='true'?'queued':'staging_outbox'});
+});
+app.post('/api/host/payouts/verify/confirm',csrf,async c=>{
+  const parsed=z.object({token:z.string().min(32).max(256)}).strict().safeParse(await c.req.json().catch(()=>null));
+  if(!parsed.success)return c.json({error:'Invalid verification link'},400);
+  const sessionHash=await hash(getCookie(c,'ha_session')||''),hostId=c.get('user').hostId;
+  if(!hostId)return c.json({error:'Host profile not found'},403);
+  const result=await c.env.DB.prepare("UPDATE payout_stepup_challenges SET used_at=CURRENT_TIMESTAMP WHERE token_hash=? AND host_id=? AND session_hash=? AND used_at IS NULL AND expires_at>CURRENT_TIMESTAMP RETURNING id").bind(await hash(parsed.data.token),hostId,sessionHash).first<{id:string}>();
+  if(!result)return c.json({error:'Verification link expired or opened in another browser. Request a new link.'},400);
+  await c.env.DB.prepare("INSERT INTO payout_stepup_authorizations(session_hash,host_id,expires_at) VALUES(?,?,datetime('now','+10 minutes')) ON CONFLICT(session_hash) DO UPDATE SET host_id=excluded.host_id,expires_at=excluded.expires_at,created_at=CURRENT_TIMESTAMP").bind(sessionHash,hostId).run();
+  await audit(c.env,c.get('user').id,'payout.stepup.confirm','host',hostId);
+  return c.json({ok:true});
+});
+app.post('/api/host/payouts/account-session',csrf,async c=>{
+  if(c.env.APP_ENV!=='staging')return c.json({error:'Embedded payout setup is available in staging only'},503);
+  const hostId=c.get('user').hostId;
+  if(!hostId)return c.json({error:'Host profile not found'},403);
+  const sessionHash=await hash(getCookie(c,'ha_session')||'');
+  const authorized=await c.env.DB.prepare('SELECT 1 FROM payout_stepup_authorizations WHERE session_hash=? AND host_id=? AND expires_at>CURRENT_TIMESTAMP').bind(sessionHash,hostId).first();
+  if(!authorized)return c.json({error:'Confirm your email before changing payout details',verificationRequired:true},428);
+  if(!c.env.STRIPE_PUBLISHABLE_KEY?.startsWith('pk_test_'))return c.json({error:'Sandbox embedded payouts are not configured yet'},503);
   const host=await c.env.DB.prepare('SELECT h.status,u.email,a.stripe_account_id,a.account_model FROM hosts h JOIN users u ON u.id=h.user_id LEFT JOIN connected_accounts a ON a.host_id=h.id WHERE h.id=?').bind(hostId).first<{status:string;email:string;stripe_account_id:string|null;account_model:string|null}>();
   if(!host||host.status==='suspended')return c.json({error:'Host unavailable'},403);
   try{
     const client=stripe(c.env);
-    let accountId=host.account_model==='recipient'?host.stripe_account_id:null;
-    if(host.stripe_account_id&&host.account_model!=='recipient'){
+    let accountId:string|null=null;
+    if(host.stripe_account_id&&host.account_model==='recipient'){
+      const existing=await client.v2.core.accounts.retrieve(host.stripe_account_id,{include:['configuration.recipient']});
+      if(existing.livemode)throw Error('Live connected account was returned; setup stopped');
+      if(existing.dashboard==='none')accountId=existing.id;
+    }
+    if(host.stripe_account_id&&!accountId){
       const previous=await c.env.DB.prepare("SELECT COUNT(*) AS n FROM payments p JOIN bookings b ON b.id=p.booking_id WHERE b.host_id=?").bind(hostId).first<{n:number}>();
-      if((previous?.n??0)>0)return c.json({error:'This host has payments on the previous payout model. Contact Human Again to migrate payout setup safely.'},409);
+      if((previous?.n??0)>0)return c.json({error:'This host has previous payments. Contact Human Again to migrate payout setup safely.'},409);
     }
     if(!accountId){
       // Recover a previously created account if the first response was lost before D1 was updated.
       for await(const candidate of client.v2.core.accounts.list({applied_configurations:['recipient'],limit:20})){
-        if(candidate.metadata?.humanagain_host_id===hostId){accountId=candidate.id;break;}
+        if(candidate.metadata?.humanagain_host_id===hostId&&candidate.dashboard==='none'&&!candidate.livemode){accountId=candidate.id;break;}
       }
     }
     if(!accountId){
-      const account=await client.v2.core.accounts.create({contact_email:host.email,display_name:host.email.split('@')[0],identity:{country:'CA'},dashboard:'express',defaults:{responsibilities:{fees_collector:'application',losses_collector:'application'}},configuration:{recipient:{capabilities:{stripe_balance:{stripe_transfers:{requested:true}}}}},metadata:{humanagain_host_id:hostId},include:['configuration.recipient']},{idempotencyKey:`ha-recipient-v2-express-${hostId}`});
+      const account=await client.v2.core.accounts.create({contact_email:host.email,display_name:host.email.split('@')[0],identity:{country:'CA'},dashboard:'none',defaults:{responsibilities:{fees_collector:'application',losses_collector:'application'}},configuration:{recipient:{capabilities:{stripe_balance:{stripe_transfers:{requested:true}}}}},metadata:{humanagain_host_id:hostId},include:['configuration.recipient']},{idempotencyKey:`ha-recipient-v2-embedded-${hostId}`});
       if(account.livemode)throw Error('Live Stripe account was returned; onboarding stopped');
       accountId=account.id;
     }
-    // The unique host row is authoritative even if requests race after Stripe responds.
     await c.env.DB.prepare("INSERT OR IGNORE INTO connected_accounts(host_id,stripe_account_id,fee_payer,account_model) VALUES(?,?,'stripe','recipient')").bind(hostId,accountId).run();
-    if(host.stripe_account_id&&host.account_model==='direct')await c.env.DB.prepare("UPDATE connected_accounts SET stripe_account_id=?,account_model='recipient',charges_enabled=0,payouts_enabled=0,transfer_ready=0,details_submitted=0,updated_at=CURRENT_TIMESTAMP WHERE host_id=? AND account_model='direct'").bind(accountId,hostId).run();
+    if(host.stripe_account_id&&host.stripe_account_id!==accountId)await c.env.DB.prepare("UPDATE connected_accounts SET stripe_account_id=?,account_model='recipient',charges_enabled=0,payouts_enabled=0,transfer_ready=0,details_submitted=0,updated_at=CURRENT_TIMESTAMP WHERE host_id=? AND stripe_account_id=? AND NOT EXISTS(SELECT 1 FROM payments p JOIN bookings b ON b.id=p.booking_id WHERE b.host_id=?)").bind(accountId,hostId,host.stripe_account_id,hostId).run();
     const saved=await c.env.DB.prepare("SELECT stripe_account_id,account_model FROM connected_accounts WHERE host_id=?").bind(hostId).first<{stripe_account_id:string;account_model:string}>();
-    if(!saved||saved.account_model!=='recipient')throw Error('Connected account could not be saved; contact Human Again');
-    const link=await client.v2.core.accountLinks.create({account:saved.stripe_account_id,use_case:{type:'account_onboarding',account_onboarding:{refresh_url:`${c.env.FRONTEND_ORIGIN}/host.html?stripe=refresh`,return_url:`${c.env.FRONTEND_ORIGIN}/host.html?stripe=return`}}});
-    const destination=new URL(link.url);
-    if(link.livemode||destination.protocol!=='https:'||!(destination.hostname==='stripe.com'||destination.hostname.endsWith('.stripe.com')))throw Error('Stripe returned an invalid sandbox onboarding link');
-    return c.json({url:link.url,accountStatus:'sandbox'});
+    if(!saved||saved.account_model!=='recipient'||saved.stripe_account_id!==accountId)throw Error('Connected account could not be saved; contact Human Again');
+    const account=await client.v2.core.accounts.retrieve(accountId,{include:['configuration.recipient','defaults']});
+    if(account.livemode||account.dashboard!=='none'||account.defaults?.responsibilities?.requirements_collector!=='application')throw Error('Embedded account configuration is not eligible for platform-controlled onboarding');
+    const accountSession=await client.accountSessions.create({account:accountId,components:{account_onboarding:{enabled:true,features:{external_account_collection:true,disable_stripe_user_authentication:true}}}});
+    if(accountSession.livemode)throw Error('Live account session was returned; setup stopped');
+    c.header('Cache-Control','private, no-store');
+    return c.json({clientSecret:accountSession.client_secret,publishableKey:c.env.STRIPE_PUBLISHABLE_KEY,accountStatus:'sandbox'});
   }catch(error){
     const code=typeof error==='object'&&error!==null&&'code'in error?String(error.code):'unknown';
-    console.error('host_onboarding_failed',{hostId,code,message:error instanceof Error?error.message:'unknown'});
-    const platformCodes=['accounts_v2_access_blocked','account_create_activation_required','account_creation_liability_unacknowledged','account_creation_identity_verification_incomplete','account_creation_requirement_collection_unacknowledged','account_creation_losses_collector_unavailable'];
-    const message=platformCodes.includes(code)?'Human Again’s Stripe sandbox is not yet enabled for host payout onboarding. Please contact Human Again; your host profile and experiences are safe.':error instanceof Error&&error.message.startsWith('Connected account could not be saved')?error.message:'Stripe sandbox payout setup could not be opened. Please try again or contact Human Again if it persists.';
+    console.error('host_embedded_onboarding_failed',{hostId,code,message:error instanceof Error?error.message:'unknown'});
+    const message=error instanceof Error&&(/Connected account could not be saved|Embedded account configuration/.test(error.message))?error.message:'Sandbox payout setup could not be opened. Please try again or contact Human Again.';
     return c.json({error:message,code:code==='unknown'?undefined:code},502);
   }
 });
@@ -211,7 +249,12 @@ app.get('/api/host/stripe/readiness',async c=>{
   const payoutsEnabled=account.configuration?.recipient?.capabilities?.stripe_balance?.payouts?.status==='active';
   const ready=transfersReady&&payoutsEnabled;
   await c.env.DB.prepare('UPDATE connected_accounts SET transfer_ready=?,payouts_enabled=?,details_submitted=?,updated_at=CURRENT_TIMESTAMP WHERE host_id=?').bind(Number(ready),Number(payoutsEnabled),Number(ready),c.get('user').hostId).run();
-  return c.json({connected:true,ready,payoutsEnabled,detailsSubmitted:ready});
+  return c.json({connected:true,ready,payoutsEnabled,detailsSubmitted:ready,onboardingMode:account.dashboard,requirementsDue:(account.requirements?.entries?.length||0)>0});
+});
+app.get('/api/host/payouts/history',async c=>{
+  const rows=await c.env.DB.prepare("SELECT stripe_payout_id,amount_minor,currency,status,arrival_date,updated_at FROM connected_payouts WHERE host_id=? ORDER BY updated_at DESC LIMIT 30").bind(c.get('user').hostId).all();
+  c.header('Cache-Control','private, no-store');
+  return c.json({items:rows.results});
 });
 
 const experienceSchema=z.object({categoryId:z.string(),title:z.string().trim().min(3).max(160),description:z.string().trim().min(20).max(10000),location:z.string().trim().min(2).max(200),meetingInstructions:z.string().max(2000).default(''),durationMinutes:z.number().int().min(15).max(10080),priceMinor:z.number().int().min(0).max(10000000),currency:z.literal('cad').default('cad'),included:z.string().max(2000).default(''),bring:z.string().max(2000).default(''),phonePolicy:z.string().max(2000).default(''),accessibility:z.string().max(2000).default(''),cancellationPolicy:z.string().max(2000).default('')}).strict();
