@@ -37,7 +37,15 @@ export async function releaseHostEarnings(env:Env,bookingId:string){
   if(intent.status!=='succeeded'||!charge.paid||charge.refunded||charge.disputed)throw Error('Original payment is not eligible for transfer');
   const balance=await client.balance.retrieve();
   const available=balance.available.filter(x=>x.currency===row.currency).reduce((sum,x)=>sum+x.amount,0);
-  if(available<row.entitlement_minor)throw Error('Platform Stripe balance is insufficient for host obligation');
+  if(available<row.entitlement_minor){
+    const sourceBalanceId=typeof charge.balance_transaction==='string'?charge.balance_transaction:charge.balance_transaction?.id;
+    if(!sourceBalanceId)throw Error('Source charge balance could not be verified');
+    const sourceBalance=await client.balanceTransactions.retrieve(sourceBalanceId);
+    const sourceNet=sourceBalance.net-charge.amount_refunded;
+    if(sourceBalance.currency!==row.currency||sourceBalance.status!=='pending'||sourceNet<row.entitlement_minor)
+      throw Error('Platform Stripe balance is insufficient for host obligation');
+    // Stripe holds a source_transaction transfer until this charge's funds become available.
+  }
   const lock=await env.DB.prepare("UPDATE host_obligations SET state='transfer_processing',state_reason=NULL,updated_at=CURRENT_TIMESTAMP WHERE booking_id=? AND state='eligible_for_release'").bind(bookingId).run();
   if(!lock.meta.changes)throw Error('Settlement is already processing or became ineligible');
   await env.DB.prepare("INSERT OR IGNORE INTO host_transfers(booking_id,host_id,amount_minor,currency,status) VALUES(?,?,?,?,'held')").bind(bookingId,row.host_id,row.entitlement_minor,row.currency).run();

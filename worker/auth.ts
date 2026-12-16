@@ -26,14 +26,16 @@ export async function csrf(c: C, next: Next) {
   if (c.req.header('Origin') !== c.env.FRONTEND_ORIGIN) return c.json({ error: 'Invalid origin' }, 403);
   await next();
 }
-export async function requestLogin(env: Env, email: string, origin: string): Promise<void> {
+export async function requestLogin(env: Env, email: string, origin: string): Promise<string|null> {
   const user = await env.DB.prepare('SELECT id FROM users WHERE email=? COLLATE NOCASE').bind(email).first<{id:string}>();
-  if (!user) return;
+  if (!user) return null;
   const token = randomToken();
   const tokenId = id('auth');
   await env.DB.prepare("INSERT INTO auth_tokens(id,user_id,email,purpose,token_hash,expires_at) VALUES(?,?,?,'login',?,datetime('now','+15 minutes'))")
     .bind(tokenId, user.id, email, await hash(token)).run();
-  await queueEmail(env, `auth:${tokenId}`, email, 'login', { url: `${origin}/auth.html?token=${token}` });
+  const dedupeKey=`auth:${tokenId}`;
+  await queueEmail(env, dedupeKey, email, 'login', { url: `${origin}/auth.html?token=${token}` });
+  return dedupeKey;
 }
 export async function completeLogin(c: C, token: string) {
   const digest = await hash(token);

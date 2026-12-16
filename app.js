@@ -33,10 +33,12 @@ async function showExperience(id){
     if(item.included)body.append(node('p','',`Included: ${item.included}`));
     if(item.accessibility)body.append(node('p','',`Accessibility: ${item.accessibility}`));
     if(item.cancellation_policy)body.append(node('p','',`Cancellation: ${item.cancellation_policy}`));
-    if(!dates.length){body.append(node('p','notice','No dates are currently available.'));return;}
+    if(!dates.some(date=>date.available>0)){body.append(node('p','notice',dates.length?'All upcoming dates are sold out.':'No dates are currently available.'));return;}
     const form=node('form');const dateLabel=node('label','', 'Date');const select=node('select');select.required=true;
     for(const date of dates){const option=node('option','',`${new Intl.DateTimeFormat('en-CA',{dateStyle:'full',timeStyle:'short',timeZone:date.timezone}).format(new Date(date.starts_at))} · ${date.available} spots`);option.value=date.id;option.disabled=date.available<1;select.append(option)}
-    const quantity=node('select');for(let i=1;i<=Math.min(10,Math.max(...dates.map(d=>d.available)));i++){const option=node('option','',String(i));option.value=String(i);quantity.append(option)}
+    const quantity=node('select');
+    function updateQuantity(){const available=dates.find(date=>date.id===select.value)?.available||0;quantity.replaceChildren();for(let i=1;i<=Math.min(10,available);i++){const option=node('option','',String(i));option.value=String(i);quantity.append(option)}}
+    select.selectedIndex=dates.findIndex(date=>date.available>0);updateQuantity();select.addEventListener('change',updateQuantity);
     const name=node('input'),email=node('input');name.required=email.required=true;name.maxLength=120;email.type='email';email.maxLength=254;name.autocomplete='name';email.autocomplete='email';
     const button=node('button','button dark',item.price_minor?'Continue to secure checkout':'Reserve free ticket');button.type='submit';
     const status=node('p');status.setAttribute('aria-live','polite');

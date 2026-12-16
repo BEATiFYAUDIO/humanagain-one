@@ -3,8 +3,10 @@ import Stripe from 'stripe';
 import { z } from 'zod';
 import { hash, id, reference, ticketToken } from './crypto';
 import { queueEmail, settingInt } from './db';
+import { deliverEmailNow } from './jobs';
 import { assertSandbox, stripe } from './stripe';
 import { ticketRefundShare } from './settlement-policy';
+import { refreshObligations } from './payouts';
 import type { Env, Variables } from './types';
 
 type C = Context<{Bindings:Env;Variables:Variables}>;
@@ -79,7 +81,9 @@ export async function issueTickets(env:Env,booking:Booking):Promise<void> {
     ticketLinks.push(`${env.FRONTEND_ORIGIN}/ticket.html?token=${token}`);
   }
   await env.DB.batch(rows);
-  await queueEmail(env,`tickets:${booking.id}`,booking.purchaser_email,'tickets',{name:booking.purchaser_name,reference:booking.reference,ticketLinks});
+  const mailKey=`tickets:${booking.id}`;
+  await queueEmail(env,mailKey,booking.purchaser_email,'tickets',{name:booking.purchaser_name,reference:booking.reference,ticketLinks});
+  await deliverEmailNow(env,mailKey);
 }
 export async function reconcileFulfillment(env:Env){
   if(!env.SESSION_SECRET)return;
@@ -163,10 +167,16 @@ export async function handleStripeWebhook(c:C) {
       const dispute=event.data.object as Stripe.Dispute;
       const chargeId=typeof dispute.charge==='string'?dispute.charge:dispute.charge?.id;
       const payment=await c.env.DB.prepare('SELECT booking_id FROM payments WHERE stripe_charge_id=?').bind(chargeId).first<{booking_id:string}>();
-      if(payment)await c.env.DB.prepare("INSERT INTO payment_disputes(stripe_dispute_id,booking_id,amount_minor,currency,status,reason) VALUES(?,?,?,?,?,?) ON CONFLICT(stripe_dispute_id) DO UPDATE SET status=excluded.status,reason=excluded.reason,updated_at=CURRENT_TIMESTAMP").bind(dispute.id,payment.booking_id,dispute.amount,dispute.currency,dispute.status,dispute.reason||null).run();
+      // Stripe can deliver the dispute before checkout.session.completed creates our payment row.
+      // Leave this webhook retryable so the dispute can never be silently dropped.
+      if(!payment)throw Error('Dispute arrived before payment confirmation');
+      await c.env.DB.prepare("INSERT INTO payment_disputes(stripe_dispute_id,booking_id,amount_minor,currency,status,reason) VALUES(?,?,?,?,?,?) ON CONFLICT(stripe_dispute_id) DO UPDATE SET status=excluded.status,reason=excluded.reason,updated_at=CURRENT_TIMESTAMP").bind(dispute.id,payment.booking_id,dispute.amount,dispute.currency,dispute.status,dispute.reason||null).run();
       await c.env.DB.prepare("UPDATE host_obligations SET state='blocked',state_reason='Payment disputed',updated_at=CURRENT_TIMESTAMP WHERE booking_id IN (SELECT booking_id FROM payments WHERE stripe_charge_id=?) AND state NOT IN ('paid','refunded')").bind(typeof dispute.charge==='string'?dispute.charge:dispute.charge?.id).run();
       await c.env.DB.prepare("UPDATE payments SET status='disputed' WHERE stripe_charge_id=?").bind(typeof dispute.charge==='string'?dispute.charge:dispute.charge?.id).run();
-      if(dispute.status==='won')await c.env.DB.prepare("UPDATE payments SET status='succeeded' WHERE stripe_charge_id=? AND status='disputed'").bind(chargeId).run();
+      if(dispute.status==='won'){
+        await c.env.DB.prepare("UPDATE payments SET status='succeeded' WHERE stripe_charge_id=? AND status='disputed'").bind(chargeId).run();
+        await refreshObligations(c.env);
+      }
       console.warn('stripe_dispute',{eventId:event.id});
     }
     await c.env.DB.prepare("UPDATE webhook_events SET status='processed',attempts=attempts+1,processed_at=CURRENT_TIMESTAMP,error=NULL WHERE id=?").bind(event.id).run();

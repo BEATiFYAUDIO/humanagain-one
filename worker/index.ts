@@ -7,7 +7,7 @@ import { hash, id, randomToken } from './crypto';
 import { audit, queueEmail } from './db';
 import { createBooking, handleConnectWebhook, handleStripeWebhook, refundBooking, refundTicket } from './commerce';
 import { stripe } from './stripe';
-import { reconcileHostTransfers, releaseHostEarnings, runSettlementEngine } from './payouts';
+import { reconcileHostTransfers, refreshObligations, releaseHostEarnings, runSettlementEngine } from './payouts';
 import qrCode from 'qrcode-generator';
 import { deliverEmailNow, processEmailOutbox, reconcilePayments, reconcileFulfillment, queueHostReminders, reconcilePaymentCosts } from './jobs';
 import { rateLimit } from './rate';
@@ -15,6 +15,14 @@ import type { Env, Variables } from './types';
 
 const app=new Hono<{Bindings:Env;Variables:Variables}>();
 app.use('/api/*',async(c,next)=>cors({origin:c.env.FRONTEND_ORIGIN,credentials:true,allowMethods:['GET','POST','PATCH','DELETE'],allowHeaders:['Content-Type']})(c,next));
+// Session, booking, and ticket responses must never be reused by a shared cache.
+app.use('/api/*',async(c,next)=>{
+  await next();
+  if(/^\/api\/(auth|host|admin|bookings|tickets)(\/|$)/.test(c.req.path)){
+    c.header('Cache-Control','private, no-store');
+    c.header('Vary','Cookie');
+  }
+});
 app.get('/api/health',c=>c.json({ok:true,environment:c.env.APP_ENV,paymentsEnabled:c.env.PAYMENTS_ENABLED==='true'}));
 
 const registerSchema=z.object({email:z.email().max(254),name:z.string().trim().min(1).max(120),displayName:z.string().trim().min(1).max(120),bio:z.string().trim().max(3000).default(''),businessName:z.string().trim().max(120).optional()}).strict();
@@ -48,7 +56,8 @@ app.post('/api/auth/verify',csrf,async c=>{
 app.post('/api/auth/login',csrf,rateLimit('login',10,3600),async c=>{
   const parsed=z.object({email:z.email()}).safeParse(await c.req.json().catch(()=>null));
   if(!parsed.success)return c.json({error:'Invalid email'},400);
-  await requestLogin(c.env,parsed.data.email,c.env.FRONTEND_ORIGIN);
+  const dedupeKey=await requestLogin(c.env,parsed.data.email,c.env.FRONTEND_ORIGIN);
+  if(dedupeKey)await deliverEmailNow(c.env,dedupeKey);
   return c.json({ok:true});
 });
 app.post('/api/auth/complete',csrf,rateLimit('complete',20,3600),async c=>{
@@ -121,8 +130,10 @@ app.post('/api/tickets/:token/complaints',csrf,rateLimit('complaint',5,3600),asy
   if(!/^[a-f0-9]{64}$/.test(token))return c.json({error:'Ticket not found'},404);
   const parsed=z.object({category:z.enum(['host_no_show','event_cancelled','not_delivered','other_material_problem']),details:z.string().trim().min(10).max(2000)}).strict().safeParse(await c.req.json().catch(()=>null));
   if(!parsed.success)return c.json({error:'Select a reason and describe the problem in at least 10 characters'},400);
-  const ticket=await c.env.DB.prepare("SELECT t.id,t.booking_id,b.status FROM tickets t JOIN bookings b ON b.id=t.booking_id WHERE t.token_hash=?").bind(await hash(token)).first<{id:string;booking_id:string;status:string}>();
+  const ticket=await c.env.DB.prepare("SELECT t.id,t.booking_id,b.status,o.starts_at,o.ends_at FROM tickets t JOIN bookings b ON b.id=t.booking_id JOIN occurrences o ON o.id=b.occurrence_id WHERE t.token_hash=?").bind(await hash(token)).first<{id:string;booking_id:string;status:string;starts_at:string;ends_at:string}>();
   if(!ticket||ticket.status!=='confirmed')return c.json({error:'Booking is not eligible for a report'},409);
+  if(parsed.data.category==='host_no_show'&&Date.parse(ticket.starts_at)>Date.now())return c.json({error:'A host no-show can be reported once the event has started'},409);
+  if(parsed.data.category==='not_delivered'&&Date.parse(ticket.ends_at)>Date.now())return c.json({error:'An undelivered experience can be reported after its scheduled end'},409);
   const complaintId=id('complaint');
   try{await c.env.DB.prepare("INSERT INTO booking_complaints(id,booking_id,ticket_id,category,details) VALUES(?,?,?,?,?)").bind(complaintId,ticket.booking_id,ticket.id,parsed.data.category,parsed.data.details).run();}
   catch(error){if(String(error).includes('UNIQUE'))return c.json({error:'This problem has already been reported and is under review'},409);throw error;}
@@ -360,7 +371,7 @@ app.post('/api/host/occurrences/:id/cancel',csrf,async c=>{
 });
 app.get('/api/host/overview',async c=>{
   const hostId=c.get('user').hostId;
-  const metrics=await c.env.DB.prepare("SELECT COUNT(*) AS bookings,COALESCE(SUM(CASE WHEN status='confirmed' THEN quantity ELSE 0 END),0) AS tickets_sold,COALESCE(SUM(CASE WHEN status='confirmed' THEN amount_minor ELSE 0 END),0) AS gross_minor,(SELECT COALESCE(SUM(commission_minor-refunded_commission_minor),0) FROM host_obligations WHERE host_id=?) AS commission_minor FROM bookings WHERE host_id=?").bind(hostId,hostId).first();
+  const metrics=await c.env.DB.prepare("SELECT (SELECT COUNT(*) FROM bookings WHERE host_id=?) AS bookings,(SELECT COALESCE(SUM(quantity),0) FROM bookings WHERE host_id=? AND status='confirmed') AS tickets_sold,(SELECT COALESCE(SUM(p.amount_minor),0) FROM payments p JOIN bookings b ON b.id=p.booking_id WHERE b.host_id=?) AS gross_minor,(SELECT COALESCE(SUM(r.amount_minor),0) FROM refunds r JOIN payments p ON p.id=r.payment_id JOIN bookings b ON b.id=p.booking_id WHERE b.host_id=? AND r.status='succeeded') AS refunded_minor,(SELECT COALESCE(SUM(p.amount_minor),0) FROM payments p JOIN bookings b ON b.id=p.booking_id WHERE b.host_id=? AND p.status='disputed') AS disputed_minor,(SELECT COALESCE(SUM(commission_minor-refunded_commission_minor),0) FROM host_obligations WHERE host_id=?) AS commission_minor").bind(hostId,hostId,hostId,hostId,hostId,hostId).first();
   const upcoming=await c.env.DB.prepare("SELECT o.id,o.starts_at,o.ends_at,o.timezone,o.capacity,o.sold,o.status,o.reconfirmed_at,o.cancellation_requested_at,o.completion_submitted_at,e.title FROM occurrences o JOIN experiences e ON e.id=o.experience_id WHERE e.host_id=? AND datetime(o.ends_at)>datetime('now','-7 days') ORDER BY o.starts_at LIMIT 30").bind(hostId).all();
   const earnings=await c.env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN state IN ('pending_event_completion','pending_review','blocked','failed') THEN entitlement_minor ELSE 0 END),0) AS pending_minor,COALESCE(SUM(CASE WHEN state='eligible_for_release' THEN entitlement_minor ELSE 0 END),0) AS ready_minor,COALESCE(SUM(CASE WHEN state IN ('transfer_processing','transferred_to_connected_account','bank_payout_pending') THEN entitlement_minor ELSE 0 END),0) AS processing_minor,COALESCE(SUM(CASE WHEN state='paid' THEN entitlement_minor ELSE 0 END),0) AS paid_minor FROM host_obligations WHERE host_id=?").bind(hostId).first();
   return c.json({metrics,earnings,upcoming:upcoming.results});
@@ -377,10 +388,10 @@ app.post('/api/host/occurrences/:id/complete',csrf,async c=>{
   const occurrenceId=c.req.param('id')!;
   const result=await c.env.DB.prepare("UPDATE occurrences SET completion_submitted_at=CURRENT_TIMESTAMP,completion_note=? WHERE id=? AND status='scheduled' AND reconfirmed_at IS NOT NULL AND cancellation_requested_at IS NULL AND completion_submitted_at IS NULL AND datetime(ends_at)<=CURRENT_TIMESTAMP AND experience_id IN (SELECT id FROM experiences WHERE host_id=?)").bind(parsed.data.note,occurrenceId,c.get('user').hostId).run();
   if(!result.meta.changes)return c.json({error:'This date is not ready for completion submission'},409);
-  const rows=await c.env.DB.prepare("SELECT q.booking_id,q.review_hours,o.ends_at FROM host_obligations q JOIN bookings b ON b.id=q.booking_id JOIN occurrences o ON o.id=b.occurrence_id WHERE b.occurrence_id=? AND q.state='pending_event_completion'").bind(occurrenceId).all<{booking_id:string;review_hours:number;ends_at:string}>();
+  const rows=await c.env.DB.prepare("SELECT q.booking_id,q.review_hours,o.ends_at FROM host_obligations q JOIN bookings b ON b.id=q.booking_id JOIN occurrences o ON o.id=b.occurrence_id WHERE b.occurrence_id=? AND q.state IN ('pending_event_completion','pending_review','blocked')").bind(occurrenceId).all<{booking_id:string;review_hours:number;ends_at:string}>();
   for(const row of rows.results){
     const until=new Date(Date.parse(row.ends_at)+row.review_hours*3600000).toISOString();
-    await c.env.DB.prepare("UPDATE host_obligations SET state='pending_review',state_reason='Host completion submitted; awaiting review',review_ends_at=?,updated_at=CURRENT_TIMESTAMP WHERE booking_id=? AND state='pending_event_completion'").bind(until,row.booking_id).run();
+    await c.env.DB.prepare("UPDATE host_obligations SET state=CASE WHEN state='pending_event_completion' THEN 'pending_review' ELSE state END,state_reason=CASE WHEN state='pending_event_completion' THEN 'Host completion submitted; awaiting review' ELSE state_reason END,review_ends_at=COALESCE(review_ends_at,?),updated_at=CURRENT_TIMESTAMP WHERE booking_id=? AND state IN ('pending_event_completion','pending_review','blocked')").bind(until,row.booking_id).run();
   }
   await audit(c.env,c.get('user').id,'occurrence.complete.submit','occurrence',occurrenceId,{note:parsed.data.note});
   return c.json({status:'completion_submitted'});
@@ -450,7 +461,7 @@ app.get('/api/admin/settings/review-window',async c=>{
   return c.json({hours:Number(row?.value||24)});
 });
 app.get('/api/admin/metrics',async c=>{
-  const row=await c.env.DB.prepare(`SELECT (SELECT COUNT(*) FROM bookings) bookings,(SELECT COALESCE(SUM(amount_minor),0) FROM bookings WHERE status='confirmed') gross_minor,(SELECT COALESCE(SUM(commission_minor-refunded_commission_minor),0) FROM host_obligations WHERE state!='refunded') commission_minor,(SELECT COUNT(*) FROM hosts WHERE status='approved') active_hosts,(SELECT COUNT(*) FROM experiences WHERE status='published') published_experiences,(SELECT COUNT(*) FROM tickets) tickets_issued,(SELECT COUNT(*) FROM tickets WHERE status='redeemed') checked_in`).first();
+  const row=await c.env.DB.prepare(`SELECT (SELECT COUNT(*) FROM bookings) bookings,(SELECT COALESCE(SUM(amount_minor),0) FROM payments) gross_minor,(SELECT COALESCE(SUM(amount_minor),0) FROM refunds WHERE status='succeeded') refunded_minor,(SELECT COALESCE(SUM(amount_minor),0) FROM payments WHERE status='disputed') disputed_minor,(SELECT COALESCE(SUM(commission_minor-refunded_commission_minor),0) FROM host_obligations WHERE state!='refunded') commission_minor,(SELECT COUNT(*) FROM hosts WHERE status='approved') active_hosts,(SELECT COUNT(*) FROM experiences WHERE status='published') published_experiences,(SELECT COUNT(*) FROM tickets) tickets_issued,(SELECT COUNT(*) FROM tickets WHERE status='redeemed') checked_in`).first();
   return c.json(row);
 });
 app.get('/api/admin/bookings',async c=>c.json({items:(await c.env.DB.prepare('SELECT b.id,b.reference,b.status,b.purchaser_name,b.purchaser_email,b.amount_minor,b.fee_minor,b.currency,b.created_at,e.title AS experience,(SELECT COUNT(*) FROM tickets t WHERE t.booking_id=b.id AND t.status IN (\'valid\',\'redeemed\')) AS refundable_tickets,(SELECT COALESCE(SUM(r.amount_minor),0) FROM refunds r JOIN payments p ON p.id=r.payment_id WHERE p.booking_id=b.id AND r.status=\'succeeded\') AS refunded_minor FROM bookings b JOIN occurrences o ON o.id=b.occurrence_id JOIN experiences e ON e.id=o.experience_id ORDER BY b.created_at DESC LIMIT 100').all()).results}));
@@ -471,6 +482,7 @@ app.post('/api/admin/occurrences/:id/complete',csrf,async c=>{
   const result=await c.env.DB.prepare("UPDATE occurrences SET status='completed',completed_at=CURRENT_TIMESTAMP,reviewed_by=?,review_note=? WHERE id=? AND status='scheduled' AND reconfirmed_at IS NOT NULL AND completion_submitted_at IS NOT NULL AND cancellation_requested_at IS NULL AND datetime(ends_at)<=CURRENT_TIMESTAMP AND NOT EXISTS(SELECT 1 FROM booking_complaints k JOIN bookings b ON b.id=k.booking_id WHERE b.occurrence_id=occurrences.id AND k.status='open')").bind(c.get('user').id,parsed.data.note,occurrenceId).run();
   if(!result.meta.changes)return c.json({error:'Host completion, administrator review, and resolution of open complaints are required'},409);
   await audit(c.env,c.get('user').id,'occurrence.complete','occurrence',occurrenceId,{note:parsed.data.note});
+  await refreshObligations(c.env);
   return c.json({ok:true});
 });
 app.post('/api/admin/occurrences/:id/cancel',csrf,async c=>{
@@ -489,7 +501,7 @@ app.post('/api/admin/occurrences/:id/cancel',csrf,async c=>{
   return c.json({ok:true});
 });
 app.get('/api/admin/attendance',async c=>c.json({items:(await c.env.DB.prepare("SELECT r.ticket_id,r.status,r.reported_at,r.resolved_at,t.reference AS ticket_reference,b.reference AS booking_reference,b.id AS booking_id,e.title FROM attendance_reports r JOIN tickets t ON t.id=r.ticket_id JOIN bookings b ON b.id=t.booking_id JOIN occurrences o ON o.id=t.occurrence_id JOIN experiences e ON e.id=o.experience_id WHERE r.status='no_show' ORDER BY r.reported_at DESC LIMIT 100").all()).results}));
-app.get('/api/admin/complaints',async c=>c.json({items:(await c.env.DB.prepare("SELECT k.*,b.reference AS booking_reference,b.amount_minor,e.title,h.display_name AS host_name FROM booking_complaints k JOIN bookings b ON b.id=k.booking_id JOIN occurrences o ON o.id=b.occurrence_id JOIN experiences e ON e.id=o.experience_id JOIN hosts h ON h.id=b.host_id ORDER BY k.created_at DESC LIMIT 100").all()).results}));
+app.get('/api/admin/complaints',async c=>c.json({items:(await c.env.DB.prepare("SELECT k.*,b.reference AS booking_reference,b.amount_minor,e.title AS experience,h.display_name AS host_name FROM booking_complaints k JOIN bookings b ON b.id=k.booking_id JOIN occurrences o ON o.id=b.occurrence_id JOIN experiences e ON e.id=o.experience_id JOIN hosts h ON h.id=b.host_id ORDER BY k.created_at DESC LIMIT 100").all()).results}));
 app.get('/api/admin/payment-disputes',async c=>c.json({items:(await c.env.DB.prepare("SELECT d.*,b.reference AS booking_reference FROM payment_disputes d JOIN bookings b ON b.id=d.booking_id ORDER BY d.updated_at DESC LIMIT 100").all()).results}));
 app.post('/api/admin/complaints/:id/resolve',csrf,async c=>{
   const parsed=z.object({outcome:z.enum(['dismissed','upheld']),note:z.string().trim().min(10).max(2000)}).strict().safeParse(await c.req.json().catch(()=>null));
@@ -497,12 +509,19 @@ app.post('/api/admin/complaints/:id/resolve',csrf,async c=>{
   const result=await c.env.DB.prepare("UPDATE booking_complaints SET status=?,outcome=?,resolution_note=?,resolved_by=?,resolved_at=CURRENT_TIMESTAMP WHERE id=? AND status='open'").bind(parsed.data.outcome==='dismissed'?'dismissed':'resolved',parsed.data.outcome,parsed.data.note,c.get('user').id,c.req.param('id')).run();
   if(!result.meta.changes)return c.json({error:'Complaint already resolved or unavailable'},409);
   await audit(c.env,c.get('user').id,'complaint.resolve','complaint',c.req.param('id')!,parsed.data);
+  await refreshObligations(c.env);
   return c.json({ok:true});
 });
 app.post('/api/admin/attendance/:ticketId/resolve',csrf,async c=>{
   const result=await c.env.DB.prepare("UPDATE attendance_reports SET resolved_at=CURRENT_TIMESTAMP WHERE ticket_id=? AND status='no_show' AND resolved_at IS NULL").bind(c.req.param('ticketId')).run();
   if(!result.meta.changes)return c.json({error:'No open no-show report'},409);
   await audit(c.env,c.get('user').id,'ticket.no_show.resolve','ticket',c.req.param('ticketId')!);
+  await refreshObligations(c.env);
+  return c.json({ok:true});
+});
+app.post('/api/admin/payouts/recheck',csrf,async c=>{
+  await refreshObligations(c.env);
+  await audit(c.env,c.get('user').id,'settlement.recheck','settlement','all');
   return c.json({ok:true});
 });
 app.get('/api/admin/payouts',async c=>c.json({items:(await c.env.DB.prepare("SELECT q.*,t.status AS transfer_status,t.stripe_transfer_id,t.last_error,t.attempts,b.reference AS booking_reference,b.status AS booking_status,p.status AS payment_status,e.title,h.display_name AS host_name,o.status AS occurrence_status,o.reconfirmed_at,o.ends_at,a.transfer_ready,(SELECT COUNT(*) FROM tickets k LEFT JOIN attendance_reports r ON r.ticket_id=k.id WHERE k.booking_id=b.id AND k.status!='voided' AND r.ticket_id IS NULL) AS unreported,(SELECT COUNT(*) FROM booking_complaints k WHERE k.booking_id=b.id AND k.status='open') AS open_complaints FROM host_obligations q JOIN bookings b ON b.id=q.booking_id JOIN payments p ON p.booking_id=b.id JOIN occurrences o ON o.id=b.occurrence_id JOIN experiences e ON e.id=o.experience_id JOIN hosts h ON h.id=q.host_id LEFT JOIN connected_accounts a ON a.host_id=q.host_id LEFT JOIN host_transfers t ON t.booking_id=q.booking_id ORDER BY q.updated_at DESC LIMIT 100").all()).results}));
