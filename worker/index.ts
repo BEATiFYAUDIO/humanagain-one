@@ -164,24 +164,43 @@ app.post('/api/host/images',csrf,rateLimit('image-upload',20,3600),async c=>{
 });
 app.post('/api/host/stripe/onboarding',csrf,async c=>{
   const hostId=c.get('user').hostId;
+  if(!hostId)return c.json({error:'Host profile not found'},403);
   const host=await c.env.DB.prepare('SELECT h.status,u.email,a.stripe_account_id,a.account_model FROM hosts h JOIN users u ON u.id=h.user_id LEFT JOIN connected_accounts a ON a.host_id=h.id WHERE h.id=?').bind(hostId).first<{status:string;email:string;stripe_account_id:string|null;account_model:string|null}>();
   if(!host||host.status==='suspended')return c.json({error:'Host unavailable'},403);
-  const client=stripe(c.env);
-  let accountId=host.stripe_account_id;
-  if(accountId&&host.account_model!=='recipient'){
-    const previous=await c.env.DB.prepare("SELECT COUNT(*) AS n FROM payments p JOIN bookings b ON b.id=p.booking_id WHERE b.host_id=?").bind(hostId).first<{n:number}>();
-    if((previous?.n??0)>0)return c.json({error:'Payout setup requires a manual migration because this host has payments on the previous model'},409);
-    accountId=null;
-  }
-  if(!accountId){
-    const account=await client.v2.core.accounts.create({contact_email:host.email,display_name:host.email.split('@')[0],identity:{country:'CA'},dashboard:'express',defaults:{responsibilities:{fees_collector:'application',losses_collector:'application'}},configuration:{recipient:{capabilities:{stripe_balance:{stripe_transfers:{requested:true}}}}},include:['configuration.recipient']},{idempotencyKey:`ha-recipient-v2-${hostId}`});
-    accountId=account.id;
-    // fee_payer is a constrained legacy direct-charge column; account_model is authoritative for recipients.
+  try{
+    const client=stripe(c.env);
+    let accountId=host.account_model==='recipient'?host.stripe_account_id:null;
+    if(host.stripe_account_id&&host.account_model!=='recipient'){
+      const previous=await c.env.DB.prepare("SELECT COUNT(*) AS n FROM payments p JOIN bookings b ON b.id=p.booking_id WHERE b.host_id=?").bind(hostId).first<{n:number}>();
+      if((previous?.n??0)>0)return c.json({error:'This host has payments on the previous payout model. Contact Human Again to migrate payout setup safely.'},409);
+    }
+    if(!accountId){
+      // Recover a previously created account if the first response was lost before D1 was updated.
+      for await(const candidate of client.v2.core.accounts.list({applied_configurations:['recipient'],limit:20})){
+        if(candidate.metadata?.humanagain_host_id===hostId){accountId=candidate.id;break;}
+      }
+    }
+    if(!accountId){
+      const account=await client.v2.core.accounts.create({contact_email:host.email,display_name:host.email.split('@')[0],identity:{country:'CA'},dashboard:'express',defaults:{responsibilities:{fees_collector:'application',losses_collector:'application'}},configuration:{recipient:{capabilities:{stripe_balance:{stripe_transfers:{requested:true}}}}},metadata:{humanagain_host_id:hostId},include:['configuration.recipient']},{idempotencyKey:`ha-recipient-v2-express-${hostId}`});
+      if(account.livemode)throw Error('Live Stripe account was returned; onboarding stopped');
+      accountId=account.id;
+    }
+    // The unique host row is authoritative even if requests race after Stripe responds.
     await c.env.DB.prepare("INSERT OR IGNORE INTO connected_accounts(host_id,stripe_account_id,fee_payer,account_model) VALUES(?,?,'stripe','recipient')").bind(hostId,accountId).run();
-    if(host.stripe_account_id)await c.env.DB.prepare("UPDATE connected_accounts SET stripe_account_id=?,account_model='recipient',charges_enabled=0,payouts_enabled=0,transfer_ready=0,details_submitted=0,updated_at=CURRENT_TIMESTAMP WHERE host_id=? AND account_model='direct'").bind(accountId,hostId).run();
+    if(host.stripe_account_id&&host.account_model==='direct')await c.env.DB.prepare("UPDATE connected_accounts SET stripe_account_id=?,account_model='recipient',charges_enabled=0,payouts_enabled=0,transfer_ready=0,details_submitted=0,updated_at=CURRENT_TIMESTAMP WHERE host_id=? AND account_model='direct'").bind(accountId,hostId).run();
+    const saved=await c.env.DB.prepare("SELECT stripe_account_id,account_model FROM connected_accounts WHERE host_id=?").bind(hostId).first<{stripe_account_id:string;account_model:string}>();
+    if(!saved||saved.account_model!=='recipient')throw Error('Connected account could not be saved; contact Human Again');
+    const link=await client.v2.core.accountLinks.create({account:saved.stripe_account_id,use_case:{type:'account_onboarding',account_onboarding:{refresh_url:`${c.env.FRONTEND_ORIGIN}/host.html?stripe=refresh`,return_url:`${c.env.FRONTEND_ORIGIN}/host.html?stripe=return`}}});
+    const destination=new URL(link.url);
+    if(link.livemode||destination.protocol!=='https:'||!(destination.hostname==='stripe.com'||destination.hostname.endsWith('.stripe.com')))throw Error('Stripe returned an invalid sandbox onboarding link');
+    return c.json({url:link.url,accountStatus:'sandbox'});
+  }catch(error){
+    const code=typeof error==='object'&&error!==null&&'code'in error?String(error.code):'unknown';
+    console.error('host_onboarding_failed',{hostId,code,message:error instanceof Error?error.message:'unknown'});
+    const platformCodes=['accounts_v2_access_blocked','account_create_activation_required','account_creation_liability_unacknowledged','account_creation_identity_verification_incomplete','account_creation_requirement_collection_unacknowledged','account_creation_losses_collector_unavailable'];
+    const message=platformCodes.includes(code)?'Human Again’s Stripe sandbox is not yet enabled for host payout onboarding. Please contact Human Again; your host profile and experiences are safe.':error instanceof Error&&error.message.startsWith('Connected account could not be saved')?error.message:'Stripe sandbox payout setup could not be opened. Please try again or contact Human Again if it persists.';
+    return c.json({error:message,code:code==='unknown'?undefined:code},502);
   }
-  const link=await client.v2.core.accountLinks.create({account:accountId,use_case:{type:'account_onboarding',account_onboarding:{refresh_url:`${c.env.FRONTEND_ORIGIN}/host.html?stripe=refresh`,return_url:`${c.env.FRONTEND_ORIGIN}/host.html?stripe=return`}}});
-  return c.json({url:link.url});
 });
 app.get('/api/host/stripe/readiness',async c=>{
   const row=await c.env.DB.prepare('SELECT stripe_account_id,account_model FROM connected_accounts WHERE host_id=?').bind(c.get('user').hostId).first<{stripe_account_id:string;account_model:string}>();
