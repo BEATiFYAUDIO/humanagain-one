@@ -75,7 +75,7 @@ app.get('/api/images/:key',async c=>{
   if(!/^[a-zA-Z0-9_-]+\.(webp|jpeg|png)$/.test(key))return c.notFound();
   const image=await c.env.IMAGES.get(key);
   if(!image)return c.notFound();
-  return new Response(image.body,{headers:{'Content-Type':image.httpMetadata?.contentType||'image/webp','Cache-Control':'public,max-age=3600'}});
+  return new Response(image.body,{headers:{'Content-Type':image.httpMetadata?.contentType||'image/webp','Cache-Control':'public,max-age=31536000,immutable','X-Content-Type-Options':'nosniff'}});
 });
 app.post('/api/bookings',csrf,rateLimit('booking',20,3600),createBooking);
 app.get('/api/bookings/:reference',async c=>{
@@ -114,13 +114,15 @@ app.patch('/api/host/profile',csrf,async c=>{
   await c.env.DB.prepare('UPDATE hosts SET display_name=?,bio=?,business_name=? WHERE id=?').bind(parsed.data.displayName,parsed.data.bio,parsed.data.businessName||null,c.get('user').hostId).run();
   return c.json({ok:true});
 });
-app.post('/api/host/images',csrf,async c=>{
+app.post('/api/host/images',csrf,rateLimit('image-upload',20,3600),async c=>{
   const form=await c.req.formData();
   const file=form.get('file'),purpose=form.get('purpose'),experienceId=form.get('experienceId');
   if(!(file instanceof File)||file.size>5_000_000||file.size<16||!['profile','experience'].includes(String(purpose)))return c.json({error:'Invalid image'},400);
   if(purpose==='experience'){
     const owned=await c.env.DB.prepare('SELECT id FROM experiences WHERE id=? AND host_id=?').bind(experienceId,c.get('user').hostId).first();
     if(!owned)return c.json({error:'Experience not found'},404);
+    const count=await c.env.DB.prepare('SELECT COUNT(*) AS n FROM experience_images WHERE experience_id=?').bind(experienceId).first<{n:number}>();
+    if((count?.n??0)>=8)return c.json({error:'Maximum of eight photos per experience'},409);
   }
   const bytes=new Uint8Array(await file.arrayBuffer());
   const webp=bytes[0]===82&&bytes[1]===73&&bytes[2]===70&&bytes[3]===70&&bytes[8]===87&&bytes[9]===69&&bytes[10]===66&&bytes[11]===80;
@@ -130,7 +132,11 @@ app.post('/api/host/images',csrf,async c=>{
   if(!extension)return c.json({error:'Only WebP, PNG and JPEG images are accepted'},400);
   const key=`${crypto.randomUUID().replaceAll('-','')}.${extension}`;
   await c.env.IMAGES.put(key,bytes,{httpMetadata:{contentType:`image/${extension}`}});
-  if(purpose==='profile')await c.env.DB.prepare('UPDATE hosts SET photo_key=? WHERE id=?').bind(key,c.get('user').hostId).run();
+  if(purpose==='profile'){
+    const old=await c.env.DB.prepare('SELECT photo_key FROM hosts WHERE id=?').bind(c.get('user').hostId).first<{photo_key:string|null}>();
+    await c.env.DB.prepare('UPDATE hosts SET photo_key=? WHERE id=?').bind(key,c.get('user').hostId).run();
+    if(old?.photo_key)await c.env.IMAGES.delete(old.photo_key);
+  }
   else await c.env.DB.prepare('INSERT INTO experience_images(id,experience_id,object_key,alt_text,sort_order) VALUES(?,?,?,?,(SELECT COALESCE(MAX(sort_order),-1)+1 FROM experience_images WHERE experience_id=?))').bind(id('img'),experienceId,key,String(form.get('altText')||'Experience photo').slice(0,200),experienceId).run();
   return c.json({key},201);
 });
