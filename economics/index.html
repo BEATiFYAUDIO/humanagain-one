@@ -41,23 +41,24 @@ main{padding:29px 0 54px}.toolbar{display:flex;justify-content:space-between;ali
 <section class="panel"><div class="result-title"><h2>Where each ticket goes.</h2><span class="unit">Per admission, average</span></div><p class="section-description">Where each ticket dollar goes, before the host's own event costs.</p>
 <div class="ledger"><div class="metric"><div class="label">Customer pays</div><b id="unitTicket">$0</b><div class="sub" id="unitOrder"></div></div><div class="metric"><div class="label">Host receives</div><b id="unitHost">$0</b><div class="sub">Before their event costs</div></div><div class="metric"><div class="label">Human Again commission</div><b id="unitFee">$0</b><div class="sub" id="unitRate"></div></div><div class="metric"><div class="label">Stripe processing</div><b id="unitStripe">$0</b><div class="sub" id="unitPayer"></div></div></div>
 <div class="sharebar" role="img" id="allocationChart" aria-label="Ticket proceeds allocation"><span class="hostfill" id="hostBar"></span><span class="platformfill" id="commissionBar"></span><span class="feefill" id="stripeBar"></span></div>
-<div class="legend"><span><i class="hostfill"></i>Host proceeds</span><span><i class="platformfill"></i>Platform proceeds after Stripe, if applicable</span><span><i class="feefill"></i>Stripe fees</span></div>
+<div class="legend"><span><i class="hostfill"></i>Host proceeds</span><span><i class="platformfill"></i>Human Again after card processing</span><span><i class="feefill"></i>Stripe fees</span></div>
 <div class="split-row"><span>Human Again commission</span><b id="unitRevenueLine">$0</b></div>
 <div class="split-row"><span>Platform-paid processing</span><b id="unitProcessingLine">−$0</b></div>
+<div class="split-row"><span>Connect account &amp; payout fees (allocated)</span><b id="unitConnectLine">−$0</b></div>
 <div class="split-row"><span>Other direct cost per ticket</span><b id="unitCostLine">−$0</b></div>
 <div class="split-row total"><span>Human Again earns per ticket after selling costs</span><b class="bigvalue" id="unitContribution">$0</b></div>
 </section>
 <section class="panel"><div class="result-title"><h2>Monthly economics</h2><span class="unit">Estimated</span></div>
 <div class="split-row"><span>Paid admissions</span><b id="sold"></b></div><div class="split-row"><span>Available seats</span><b id="capacity"></b></div><div class="split-row"><span>Estimated checkout transactions</span><b id="orders"></b></div>
 <div class="split-row"><span>Gross ticket sales (GMV)</span><b id="monthlyGross"></b></div><div class="split-row"><span>Host proceeds</span><b id="monthlyHosts"></b></div><div class="split-row"><span>All Stripe processing</span><b id="monthlyStripe"></b></div>
-<div class="split-row total"><span>Human Again commission revenue</span><b id="monthlyRevenue"></b></div><div class="split-row"><span>Platform-paid processing</span><b id="monthlyProcessing"></b></div><div class="split-row"><span>Other direct costs</span><b id="monthlyDirect"></b></div><div class="split-row"><span>Operating expenses</span><b id="monthlyFixed"></b></div><div class="split-row total"><span>Estimated operating profit</span><b class="bigvalue" id="monthlyProfit"></b></div>
+<div class="split-row total"><span>Human Again commission revenue</span><b id="monthlyRevenue"></b></div><div class="split-row"><span>Platform-paid processing</span><b id="monthlyProcessing"></b></div><div class="split-row"><span>Connect account fees</span><b id="monthlyConnectAccounts"></b></div><div class="split-row"><span>Connect payout fees</span><b id="monthlyConnectPayouts"></b></div><div class="split-row"><span>Other direct costs</span><b id="monthlyDirect"></b></div><div class="split-row"><span>Operating expenses</span><b id="monthlyFixed"></b></div><div class="split-row total"><span>Estimated operating profit</span><b class="bigvalue" id="monthlyProfit"></b></div>
 <div class="callout" role="status" id="breakEven"></div>
 <div class="annual"><div><small>Annual revenue at this pace</small><b id="annualRevenue"></b></div><div><small>Annual profit at this pace</small><b id="annualProfit"></b></div></div>
 </section>
 </div>
 </div>
 <section class="panel sensitivity"><h2>Scaling the marketplace</h2><p class="section-description">Hold pricing, utilization, and costs constant. Change active hosts to see the monthly economics. Operating expenses may need to rise as the business grows.</p><div id="scenarioBars" aria-label="Monthly platform revenue by host count"></div><table class="scenario-table"><thead><tr><th>Active hosts</th><th>Tickets / mo.</th><th>Ticket sales / mo.</th><th>Revenue / mo.</th><th>Profit / mo.</th></tr></thead><tbody id="scenarioRows"></tbody></table></section>
-<section class="notes"><strong>Assumptions and limitations.</strong> This is a live, editable financial model, not actual sales, a forecast of demand, or investment performance. All currency is Canadian dollars. Ticket prices and commissions exclude applicable taxes. Default Stripe rate of 2.9% + $0.30 per domestic card transaction is a published standard rate; the actual Connect configuration, processing fee payer and any additional charges must be verified. Adjust the processor, direct cost and operating-expense inputs as needed. Native ticketing has no third-party per-ticket licence fee; email, infrastructure, support and acquisition costs still exist. Monthly sales are rounded to whole tickets; checkout counts and per-order processing fees are estimated from mean admissions per checkout. Per-admission Stripe allocation is an average; actual booking fees and rounding vary. Refunds, disputes, insurance, taxes, host expenses and extraordinary costs are not separately modelled. Annual figures are run rates (monthly values × 12), not subscription ARR or guaranteed forecasts. <a href="https://stripe.com/en-ca/pricing" target="_blank" rel="noopener">Stripe Canada pricing</a> · <a href="https://stripe.com/en-ca/connect/pricing" target="_blank" rel="noopener">Connect pricing</a>.</section>
+<section class="notes"><strong>Assumptions and limitations.</strong> This is a live, editable financial model, not actual sales, a forecast of demand, or investment performance. All currency is Canadian dollars. Ticket prices and commissions exclude applicable taxes. Default domestic card processing is 2.9% + $0.30 per checkout. Human Again is assumed to collect the payment and pay Stripe, including Connect’s Canadian platform-managed fees of $2 per monthly account receiving a payout, plus 0.25% + $0.25 per payout. Active payout accounts are estimated as the smaller of active hosts and tickets sold; the model assumes host proceeds are paid out during the month. Payout frequency is editable. Actual Connect pricing, payout timing and payment responsibilities must be verified. Adjust the processor, direct cost and operating-expense inputs as needed. Native ticketing has no third-party per-ticket licence fee; email, infrastructure, support and acquisition costs still exist. Monthly sales are rounded to whole tickets; checkout counts and per-order processing fees are estimated from mean admissions per checkout. Per-admission Stripe allocation is an average; actual booking fees and rounding vary. Refunds, disputes, insurance, taxes, host expenses and extraordinary costs are not separately modelled. Annual figures are run rates (monthly values × 12), not subscription ARR or guaranteed forecasts. <a href="https://stripe.com/en-ca/pricing" target="_blank" rel="noopener">Stripe Canada pricing</a> · <a href="https://stripe.com/en-ca/connect/pricing" target="_blank" rel="noopener">Connect pricing</a>.</section>
 </main><footer class="foot"><div class="wrap"><span>humanagain.one · Marketplace economics</span><span>Illustrative assumptions only · No customer or payment data</span></div></footer>
 <script>
 'use strict';
@@ -66,7 +67,7 @@ const cad=new Intl.NumberFormat('en-CA',{style:'currency',currency:'CAD',currenc
 const money=new Intl.NumberFormat('en-CA',{style:'currency',currency:'CAD',currencyDisplay:'narrowSymbol',minimumFractionDigits:2,maximumFractionDigits:2});
 const integer=new Intl.NumberFormat('en-CA',{maximumFractionDigits:0});
 const pct=n=>Number.isFinite(n)?n.toFixed(1).replace(/\.0$/,'')+'%':'—';
-const defaults={hosts:1,events:2,seats:20,fill:75,price:65,commission:15,ticketsPerOrder:1,stripePercent:2.9,stripeFixed:.30,direct:0,fixed:25,payer:'host'};
+const defaults={hosts:1,events:2,seats:20,fill:75,price:65,commission:15,ticketsPerOrder:1,stripePercent:2.9,stripeFixed:.30,connectAccountFee:2,connectPayoutPercent:.25,connectPayoutFixed:.25,payoutsPerHost:1,direct:0,fixed:25,payer:'platform'};
 const presets={
  pilot:{hosts:1,events:2,seats:20,fill:75,fixed:25},
  city:{hosts:25,events:4,seats:20,fill:75,fixed:1500},
@@ -89,7 +90,11 @@ const groups=[
  ['fixed','Monthly operating expenses',0,250000,25,'$','','Hosting, tools, payroll, acquisition and overhead. The presets include illustrative costs.']]},
  {title:'Processor assumptions',advanced:true,fields:[
  ['stripePercent','Stripe percentage fee',0,10,.1,'','%','Canadian domestic cards default to 2.9%.'],
- ['stripeFixed','Stripe flat fee / checkout',0,2,.01,'$','','Charged once per checkout, not once per ticket.']]}
+ ['stripeFixed','Stripe flat fee / checkout',0,2,.01,'$','','Charged once per checkout, not once per ticket.'],
+ ['connectAccountFee','Connect active account / month',0,10,.25,'$','','Canadian platform-managed pricing: $2 per account receiving a payout.'],
+ ['connectPayoutPercent','Connect payout percentage fee',0,2,.05,'','%','Default 0.25% of host payout volume.'],
+ ['connectPayoutFixed','Connect flat fee / payout',0,2,.05,'$','','Default $0.25 per bank payout.'],
+ ['payoutsPerHost','Payouts per host / month',1,12,1,'','','One monthly payout is a planning assumption, not a committed payout schedule.']]}
 ];
 function makeControl(f){
  const [id,label,min,max,step,prefix,suffix,hint]=f;
@@ -112,7 +117,7 @@ for(const g of groups){
  else{el.className='group';el.innerHTML='<h3>'+g.title+'</h3>'}
  for(const f of g.fields)el.append(makeControl(f));
  if(g.advanced){
- const wrap=document.createElement('div');wrap.className='control';wrap.innerHTML='<div class="control-line"><label for="payer">Who pays Stripe processing?</label></div><select id="payer"><option value="host">Host pays (direct-charge assumption)</option><option value="platform">Human Again pays (sensitivity only)</option></select><p class="hint">Platform-paid scenario models fee sensitivity only; it is not a configured Connect charging flow.</p>';
+ const wrap=document.createElement('div');wrap.className='control';wrap.innerHTML='<div class="control-line"><label for="payer">Who pays Stripe processing?</label></div><select id="payer"><option value="platform">Human Again pays (marketplace model)</option><option value="host">Host pays (alternative direct-charge model)</option></select><p class="hint">Marketplace model assumes Human Again collects the payment and covers payment and Connect charges. The alternative switches to Stripe-managed host pricing for comparison.</p>';
  const select=wrap.querySelector('select');select.addEventListener('change',()=>{state.payer=select.value;customize();render()}); controlsSync.push(()=>select.value=state.payer);el.append(wrap);
  }byId('controls').append(el);
 }
@@ -127,8 +132,14 @@ function calc(s){
  const stripeCents=smallCount*fee(small,s.stripePercent,roundCent(s.stripeFixed*100))+largeCount*fee(small+1,s.stripePercent,roundCent(s.stripeFixed*100));
  const gross=grossCents/100,revenue=revenueCents/100,stripe=stripeCents/100;
  const stripePlatform=s.payer==='platform'?stripe:0,hosts=gross-revenue-(stripe-stripePlatform),direct=tickets*s.direct;
- const profitBeforeFixed=revenue-stripePlatform-direct,profit=profitBeforeFixed-s.fixed;
- return {capacity,tickets,orders,gross,revenue,stripe,stripePlatform,hosts,direct,profitBeforeFixed,profit};
+ // Estimate accounts receiving bank payouts and payout volume; actual cadence and distribution may differ.
+ const payoutAccounts=s.payer==='platform'&&hosts>0?Math.min(s.hosts,tickets):0;
+ const payoutCount=payoutAccounts*Math.round(s.payoutsPerHost);
+ const connectAccounts=payoutAccounts*s.connectAccountFee;
+ const connectPayouts=payoutAccounts>0?roundCent(Math.max(0,hosts)*100*s.connectPayoutPercent/100+payoutCount*roundCent(s.connectPayoutFixed*100))/100:0;
+ const connectFees=connectAccounts+connectPayouts;
+ const profitBeforeFixed=revenue-stripePlatform-connectFees-direct,profit=profitBeforeFixed-s.fixed;
+ return {capacity,tickets,orders,gross,revenue,stripe,stripePlatform,hosts,direct,payoutAccounts,payoutCount,connectAccounts,connectPayouts,connectFees,profitBeforeFixed,profit};
 }
 function unit(s){
  const orderCents=roundCent(s.price*100)*s.ticketsPerOrder;
@@ -146,7 +157,7 @@ function applyPreset(name){state={...defaults,...presets[name]};selectedPreset=n
 document.querySelectorAll('[data-preset]').forEach(btn=>btn.addEventListener('click',()=>applyPreset(btn.dataset.preset)));
 byId('reset').addEventListener('click',()=>applyPreset('pilot'));byId('print').addEventListener('click',()=>window.print());
 function render(){
- const r=calc(state),u=unit(state);
+ const r=calc(state),u=unit(state),connectPerTicket=r.tickets>0?r.connectFees/r.tickets:0,unitProfit=u.contribution-connectPerTicket;
  amount('gross',r.gross);amount('revenue',r.revenue);amount('contribution',r.profitBeforeFixed);amount('operating',r.profit);
  set('volumeSub',integer.format(r.tickets)+' tickets · '+integer.format(r.orders)+' checkouts');
  set('takeSub',pct(state.commission)+' marketplace take rate');set('contributionSub',ratio(r.profitBeforeFixed,r.revenue)+' contribution margin');
@@ -155,14 +166,15 @@ function render(){
  const parts=[u.host,u.revenue-u.processing,u.stripe];let denom=parts.reduce((a,b)=>a+Math.max(0,b),0);
  ['hostBar','commissionBar','stripeBar'].forEach((id,i)=>byId(id).style.width=(denom>0?100*Math.max(0,parts[i])/denom:0)+'%');
  byId('allocationChart').setAttribute('aria-label',parts.some(n=>n<0)?'Negative proceeds possible; bar shows positive allocations only.':'Per admission: host '+money.format(u.host)+', Human Again after applicable Stripe fees '+money.format(u.revenue-u.processing)+', Stripe '+money.format(u.stripe));
- amount('unitRevenueLine',u.revenue,money);amount('unitProcessingLine',-u.processing,money);amount('unitCostLine',-state.direct,money);amount('unitContribution',u.contribution,money);
- set('sold',integer.format(r.tickets));set('capacity',integer.format(r.capacity));set('orders',integer.format(r.orders));amount('monthlyGross',r.gross);amount('monthlyHosts',r.hosts);amount('monthlyStripe',r.stripe);amount('monthlyRevenue',r.revenue);amount('monthlyProcessing',-r.stripePlatform);amount('monthlyDirect',-r.direct);amount('monthlyFixed',-state.fixed);amount('monthlyProfit',r.profit);amount('annualRevenue',r.revenue*12);amount('annualProfit',r.profit*12);
+ amount('unitRevenueLine',u.revenue,money);amount('unitProcessingLine',-u.processing,money);amount('unitConnectLine',-connectPerTicket,money);amount('unitCostLine',-state.direct,money);amount('unitContribution',unitProfit,money);
+ set('sold',integer.format(r.tickets));set('capacity',integer.format(r.capacity));set('orders',integer.format(r.orders));amount('monthlyGross',r.gross);amount('monthlyHosts',r.hosts);amount('monthlyStripe',r.stripe);amount('monthlyRevenue',r.revenue);amount('monthlyProcessing',-r.stripePlatform);amount('monthlyConnectAccounts',-r.connectAccounts);amount('monthlyConnectPayouts',-r.connectPayouts);amount('monthlyDirect',-r.direct);amount('monthlyFixed',-state.fixed);amount('monthlyProfit',r.profit);amount('annualRevenue',r.revenue*12);amount('annualProfit',r.profit*12);
  let note='';
- if(u.contribution<=0){note='No positive unit contribution at these assumptions. Adjust pricing, commission or costs before scaling.'}
- else{const needed=Math.ceil(state.fixed/u.contribution),monthlyPerHost=state.events*state.seats*state.fill/100,hosts=monthlyPerHost>0?Math.ceil(needed/monthlyPerHost):null;
- note='Approximate break-even: '+integer.format(needed)+' paid tickets / month'+(hosts!==null?' (~'+integer.format(hosts)+' active hosts at this occupancy)':'')+'. '+(r.profit>=0?'This scenario covers modelled operating expenses.':'This scenario is '+cad.format(-r.profit)+' below monthly operating break-even.')}
+ if(r.tickets===0){note='No tickets sold at these assumptions. Increase paid occupancy to estimate break-even.'}
+ else if(unitProfit<=0){note='No positive unit contribution at these assumptions. Adjust pricing, commission or costs before scaling.'}
+ else{const needed=Math.ceil(state.fixed/unitProfit),monthlyPerHost=state.events*state.seats*state.fill/100,hosts=monthlyPerHost>0?Math.ceil(needed/monthlyPerHost):null;
+ note='Approximate break-even at the selected cost mix: '+integer.format(needed)+' paid tickets / month'+(hosts!==null?' (~'+integer.format(hosts)+' active hosts at this occupancy)':'')+'. '+(r.profit>=0?'This scenario covers modelled operating expenses.':'This scenario is '+cad.format(-r.profit)+' below monthly operating break-even.')}
  if(parts.some(n=>n<0))note+=' A party has negative per-ticket proceeds; allocation chart shows positive components only.';
- let status=byId('breakEven');status.textContent=note;status.classList.toggle('bad',r.profit<0||u.contribution<=0||parts.some(n=>n<0));
+ let status=byId('breakEven');status.textContent=note;status.classList.toggle('bad',r.profit<0||unitProfit<=0||parts.some(n=>n<0));
  const sizes=[1,10,100,1000,10000,state.hosts].filter((x,i,a)=>a.indexOf(x)===i).sort((a,b)=>a-b);
  const results=sizes.map(h=>({h,...calc({...state,hosts:h})}));
  const max=Math.max(1,...results.map(x=>x.revenue));const bars=byId('scenarioBars'),rows=byId('scenarioRows');bars.replaceChildren();rows.replaceChildren();
