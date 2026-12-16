@@ -6,7 +6,7 @@ export async function queueEmail(env: Env, key: string, to: string, template: st
     .bind(id('mail'), key, to, template, JSON.stringify(payload)).run();
 }
 
-export async function audit(env: Env, actor: string, action: string, targetType: string, targetId: string, metadata: unknown = {}): Promise<void> {
+export async function audit(env: Env, actor: string|null, action: string, targetType: string, targetId: string, metadata: unknown = {}): Promise<void> {
   await env.DB.prepare('INSERT INTO audit_logs(id,actor_user_id,action,target_type,target_id,metadata_json) VALUES(?,?,?,?,?,?)')
     .bind(id('audit'), actor, action, targetType, targetId, JSON.stringify(metadata)).run();
 }
