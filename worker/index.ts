@@ -4,8 +4,9 @@ import { z } from 'zod';
 import { authenticated, completeLogin, csrf, logout, requestLogin, requireRole } from './auth';
 import { hash, id, randomToken } from './crypto';
 import { audit, queueEmail } from './db';
-import { createBooking, handleStripeWebhook, refundBooking } from './commerce';
+import { createBooking, handleConnectWebhook, handleStripeWebhook, refundBooking } from './commerce';
 import { stripe } from './stripe';
+import { reconcileHostTransfers, releaseHostEarnings } from './payouts';
 import qrCode from 'qrcode-generator';
 import { processEmailOutbox, reconcilePayments, reconcileFulfillment } from './jobs';
 import { rateLimit } from './rate';
@@ -107,11 +108,12 @@ app.get('/api/tickets/:token/qr',async c=>{
   return new Response(qr.createSvgTag({cellSize:5,margin:4}),{headers:{'Content-Type':'image/svg+xml','Cache-Control':'private,max-age=300','X-Content-Type-Options':'nosniff'}});
 });
 app.post('/api/stripe/webhook',handleStripeWebhook);
+app.post('/api/stripe/connect-webhook',handleConnectWebhook);
 
 app.use('/api/host/*',authenticated,requireRole('host'));
 app.get('/api/host/profile',async c=>{
   const user=c.get('user');
-  const host=await c.env.DB.prepare('SELECT h.*,a.stripe_account_id,a.charges_enabled,a.payouts_enabled,a.details_submitted FROM hosts h LEFT JOIN connected_accounts a ON a.host_id=h.id WHERE h.id=?').bind(user.hostId).first();
+  const host=await c.env.DB.prepare('SELECT h.*,a.stripe_account_id,a.transfer_ready,a.payouts_enabled,a.details_submitted,a.account_model FROM hosts h LEFT JOIN connected_accounts a ON a.host_id=h.id WHERE h.id=?').bind(user.hostId).first();
   return c.json({host});
 });
 app.patch('/api/host/profile',csrf,async c=>{
@@ -148,34 +150,34 @@ app.post('/api/host/images',csrf,rateLimit('image-upload',20,3600),async c=>{
 });
 app.post('/api/host/stripe/onboarding',csrf,async c=>{
   const hostId=c.get('user').hostId;
-  const host=await c.env.DB.prepare('SELECT h.status,u.email,a.stripe_account_id FROM hosts h JOIN users u ON u.id=h.user_id LEFT JOIN connected_accounts a ON a.host_id=h.id WHERE h.id=?').bind(hostId).first<{status:string;email:string;stripe_account_id:string|null}>();
+  const host=await c.env.DB.prepare('SELECT h.status,u.email,a.stripe_account_id,a.account_model FROM hosts h JOIN users u ON u.id=h.user_id LEFT JOIN connected_accounts a ON a.host_id=h.id WHERE h.id=?').bind(hostId).first<{status:string;email:string;stripe_account_id:string|null;account_model:string|null}>();
   if(!host||host.status==='suspended')return c.json({error:'Host unavailable'},403);
   const client=stripe(c.env);
   let accountId=host.stripe_account_id;
+  if(accountId&&host.account_model!=='recipient'){
+    const previous=await c.env.DB.prepare("SELECT COUNT(*) AS n FROM payments p JOIN bookings b ON b.id=p.booking_id WHERE b.host_id=?").bind(hostId).first<{n:number}>();
+    if((previous?.n??0)>0)return c.json({error:'Payout setup requires a manual migration because this host has payments on the previous model'},409);
+    accountId=null;
+  }
   if(!accountId){
-    const account=await client.v2.core.accounts.create({
-      contact_email:host.email,
-      display_name:host.email.split('@')[0],
-      identity:{country:'CA'},
-      configuration:{merchant:{capabilities:{card_payments:{requested:true}}}},
-      defaults:{responsibilities:{fees_collector:'stripe',losses_collector:'stripe'}},
-      dashboard:'full',
-      include:['defaults','configuration.merchant']
-    },{idempotencyKey:`ha-connect-${hostId}`});
-    if(account.defaults?.responsibilities?.fees_collector!=='stripe')return c.json({error:'Unexpected Stripe fee configuration'},500);
+    const account=await client.v2.core.accounts.create({contact_email:host.email,display_name:host.email.split('@')[0],identity:{country:'CA'},dashboard:'express',defaults:{responsibilities:{fees_collector:'application',losses_collector:'application'}},configuration:{recipient:{capabilities:{stripe_balance:{stripe_transfers:{requested:true}}}}},include:['configuration.recipient']},{idempotencyKey:`ha-recipient-v2-${hostId}`});
     accountId=account.id;
-    await c.env.DB.prepare("INSERT OR IGNORE INTO connected_accounts(host_id,stripe_account_id,fee_payer) VALUES(?,?,'stripe')").bind(hostId,accountId).run();
+    // fee_payer is a constrained legacy direct-charge column; account_model is authoritative for recipients.
+    await c.env.DB.prepare("INSERT OR IGNORE INTO connected_accounts(host_id,stripe_account_id,fee_payer,account_model) VALUES(?,?,'stripe','recipient')").bind(hostId,accountId).run();
+    if(host.stripe_account_id)await c.env.DB.prepare("UPDATE connected_accounts SET stripe_account_id=?,account_model='recipient',charges_enabled=0,payouts_enabled=0,transfer_ready=0,details_submitted=0,updated_at=CURRENT_TIMESTAMP WHERE host_id=? AND account_model='direct'").bind(accountId,hostId).run();
   }
   const link=await client.v2.core.accountLinks.create({account:accountId,use_case:{type:'account_onboarding',account_onboarding:{refresh_url:`${c.env.FRONTEND_ORIGIN}/host.html?stripe=refresh`,return_url:`${c.env.FRONTEND_ORIGIN}/host.html?stripe=return`}}});
   return c.json({url:link.url});
 });
 app.get('/api/host/stripe/readiness',async c=>{
-  const row=await c.env.DB.prepare('SELECT stripe_account_id FROM connected_accounts WHERE host_id=?').bind(c.get('user').hostId).first<{stripe_account_id:string}>();
+  const row=await c.env.DB.prepare('SELECT stripe_account_id,account_model FROM connected_accounts WHERE host_id=?').bind(c.get('user').hostId).first<{stripe_account_id:string;account_model:string}>();
   if(!row)return c.json({connected:false,ready:false});
-  const account=await stripe(c.env).v2.core.accounts.retrieve(row.stripe_account_id,{include:['defaults','configuration.merchant','requirements']});
-  const ready=account.configuration?.merchant?.capabilities?.card_payments?.status==='active' && account.defaults?.responsibilities?.fees_collector==='stripe';
-  const payoutsEnabled=account.configuration?.merchant?.capabilities?.stripe_balance?.payouts?.status==='active';
-  await c.env.DB.prepare('UPDATE connected_accounts SET charges_enabled=?,payouts_enabled=?,details_submitted=?,updated_at=CURRENT_TIMESTAMP WHERE host_id=?').bind(Number(ready),Number(payoutsEnabled),Number(ready),c.get('user').hostId).run();
+  if(row.account_model!=='recipient')return c.json({connected:true,ready:false,migrationRequired:true});
+  const account=await stripe(c.env).v2.core.accounts.retrieve(row.stripe_account_id,{include:['configuration.recipient','requirements']});
+  const transfersReady=account.configuration?.recipient?.capabilities?.stripe_balance?.stripe_transfers?.status==='active';
+  const payoutsEnabled=account.configuration?.recipient?.capabilities?.stripe_balance?.payouts?.status==='active';
+  const ready=transfersReady&&payoutsEnabled;
+  await c.env.DB.prepare('UPDATE connected_accounts SET transfer_ready=?,payouts_enabled=?,details_submitted=?,updated_at=CURRENT_TIMESTAMP WHERE host_id=?').bind(Number(ready),Number(payoutsEnabled),Number(ready),c.get('user').hostId).run();
   return c.json({connected:true,ready,payoutsEnabled,detailsSubmitted:ready});
 });
 
@@ -213,8 +215,14 @@ app.post('/api/host/experiences/:id/occurrences',csrf,async c=>{
 app.get('/api/host/experiences/:id/occurrences',async c=>c.json({items:(await c.env.DB.prepare('SELECT o.*,o.capacity-o.reserved-o.sold AS available FROM occurrences o JOIN experiences e ON e.id=o.experience_id WHERE e.id=? AND e.host_id=? ORDER BY o.starts_at').bind(c.req.param('id'),c.get('user').hostId).all()).results}));
 app.post('/api/host/occurrences/:id/cancel',csrf,async c=>{
   const active=await c.env.DB.prepare("SELECT COUNT(*) AS n FROM bookings WHERE occurrence_id=? AND status IN ('pending_payment','confirmed')").bind(c.req.param('id')).first<{n:number}>();
-  if((active?.n??0)>0)return c.json({error:'Bookings must be refunded or resolved before cancellation'},409);
-  const result=await c.env.DB.prepare("UPDATE occurrences SET status='cancelled' WHERE id=? AND status='scheduled' AND experience_id IN (SELECT id FROM experiences WHERE host_id=?)").bind(c.req.param('id'),c.get('user').hostId).run();
+  if((active?.n??0)>0){
+    const request=await c.env.DB.prepare("UPDATE occurrences SET cancellation_requested_at=CURRENT_TIMESTAMP WHERE id=? AND status='scheduled' AND experience_id IN (SELECT id FROM experiences WHERE host_id=?)").bind(c.req.param('id'),c.get('user').hostId).run();
+    if(!request.meta.changes)return c.json({error:'Date unavailable'},409);
+    await c.env.DB.prepare("UPDATE host_transfers SET hold_reason='Host requested cancellation' WHERE booking_id IN (SELECT id FROM bookings WHERE occurrence_id=?) AND status='held'").bind(c.req.param('id')).run();
+    await audit(c.env,c.get('user').id,'occurrence.cancel.request','occurrence',c.req.param('id')!);
+    return c.json({status:'pending_refunds',message:'Cancellation requested. Human Again must resolve bookings and refunds before this date is cancelled.'},202);
+  }
+  const result=await c.env.DB.prepare("UPDATE occurrences SET status='cancelled',cancelled_at=CURRENT_TIMESTAMP WHERE id=? AND status='scheduled' AND experience_id IN (SELECT id FROM experiences WHERE host_id=?)").bind(c.req.param('id'),c.get('user').hostId).run();
   if(!result.meta.changes)return c.json({error:'Unavailable'},409);
   await audit(c.env,c.get('user').id,'occurrence.cancel','occurrence',c.req.param('id')!);
   return c.json({ok:true});
@@ -222,12 +230,19 @@ app.post('/api/host/occurrences/:id/cancel',csrf,async c=>{
 app.get('/api/host/overview',async c=>{
   const hostId=c.get('user').hostId;
   const metrics=await c.env.DB.prepare("SELECT COUNT(*) AS bookings,COALESCE(SUM(CASE WHEN status='confirmed' THEN quantity ELSE 0 END),0) AS tickets_sold,COALESCE(SUM(CASE WHEN status='confirmed' THEN amount_minor ELSE 0 END),0) AS gross_minor,COALESCE(SUM(CASE WHEN status='confirmed' THEN fee_minor ELSE 0 END),0) AS commission_minor FROM bookings WHERE host_id=?").bind(hostId).first();
-  const upcoming=await c.env.DB.prepare("SELECT o.id,o.starts_at,o.timezone,o.capacity,o.sold,e.title FROM occurrences o JOIN experiences e ON e.id=o.experience_id WHERE e.host_id=? AND o.status='scheduled' AND datetime(o.starts_at)>CURRENT_TIMESTAMP ORDER BY o.starts_at LIMIT 20").bind(hostId).all();
-  return c.json({metrics,upcoming:upcoming.results});
+  const upcoming=await c.env.DB.prepare("SELECT o.id,o.starts_at,o.ends_at,o.timezone,o.capacity,o.sold,o.reconfirmed_at,o.cancellation_requested_at,e.title FROM occurrences o JOIN experiences e ON e.id=o.experience_id WHERE e.host_id=? AND o.status='scheduled' AND datetime(o.ends_at)>datetime('now','-1 day') ORDER BY o.starts_at LIMIT 20").bind(hostId).all();
+  const earnings=await c.env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN status='transferred' THEN amount_minor ELSE 0 END),0) AS transferred_minor,COALESCE(SUM(CASE WHEN status IN ('held','failed','processing') THEN amount_minor ELSE 0 END),0) AS held_minor FROM host_transfers WHERE host_id=?").bind(hostId).first();
+  return c.json({metrics,earnings,upcoming:upcoming.results});
+});
+app.post('/api/host/occurrences/:id/reconfirm',csrf,async c=>{
+  const result=await c.env.DB.prepare("UPDATE occurrences SET reconfirmed_at=CURRENT_TIMESTAMP WHERE id=? AND status='scheduled' AND cancellation_requested_at IS NULL AND datetime(starts_at)>CURRENT_TIMESTAMP AND datetime(starts_at)<=datetime('now','+7 days') AND experience_id IN (SELECT id FROM experiences WHERE host_id=?)").bind(c.req.param('id'),c.get('user').hostId).run();
+  if(!result.meta.changes)return c.json({error:'This date cannot be reconfirmed'},409);
+  await audit(c.env,c.get('user').id,'occurrence.reconfirm','occurrence',c.req.param('id')!);
+  return c.json({ok:true});
 });
 app.get('/api/host/bookings',async c=>c.json({items:(await c.env.DB.prepare('SELECT b.id,b.reference,b.status,b.purchaser_name,b.quantity,b.amount_minor,b.fee_minor,b.currency,b.created_at,o.starts_at,e.title FROM bookings b JOIN occurrences o ON o.id=b.occurrence_id JOIN experiences e ON e.id=o.experience_id WHERE b.host_id=? ORDER BY b.created_at DESC LIMIT 100').bind(c.get('user').hostId).all()).results}));
 app.get('/api/host/occurrences/:id/attendees',async c=>{
-  const rows=await c.env.DB.prepare(`SELECT t.reference,t.status,b.purchaser_name,b.quantity FROM tickets t JOIN bookings b ON b.id=t.booking_id JOIN occurrences o ON o.id=t.occurrence_id JOIN experiences e ON e.id=o.experience_id WHERE o.id=? AND e.host_id=? ORDER BY b.purchaser_name`).bind(c.req.param('id'),c.get('user').hostId).all();
+  const rows=await c.env.DB.prepare(`SELECT t.reference,t.status,b.purchaser_name,b.quantity,r.status AS attendance_status,r.resolved_at,o.ends_at FROM tickets t JOIN bookings b ON b.id=t.booking_id JOIN occurrences o ON o.id=t.occurrence_id JOIN experiences e ON e.id=o.experience_id LEFT JOIN attendance_reports r ON r.ticket_id=t.id WHERE o.id=? AND e.host_id=? ORDER BY b.purchaser_name`).bind(c.req.param('id'),c.get('user').hostId).all();
   return c.json({items:rows.results});
 });
 app.post('/api/host/occurrences/:id/checkin',csrf,async c=>{
@@ -241,11 +256,22 @@ app.post('/api/host/occurrences/:id/checkin',csrf,async c=>{
   const updated=await c.env.DB.prepare("UPDATE tickets SET status='redeemed',redeemed_at=CURRENT_TIMESTAMP WHERE id=? AND status='valid'").bind(ticket.id).run();
   if(!updated.meta.changes)return c.json({error:'Ticket already used'},409);
   await c.env.DB.prepare('INSERT OR IGNORE INTO checkins(id,ticket_id,host_id) VALUES(?,?,?)').bind(id('checkin'),ticket.id,c.get('user').hostId).run();
+  await c.env.DB.prepare("INSERT OR IGNORE INTO attendance_reports(ticket_id,status,reported_by) VALUES(?,'attended',?)").bind(ticket.id,c.get('user').id).run();
+  return c.json({ok:true});
+});
+app.post('/api/host/occurrences/:id/no-show',csrf,async c=>{
+  const parsed=z.object({reference:z.string().min(5).max(128)}).safeParse(await c.req.json().catch(()=>null));
+  if(!parsed.success)return c.json({error:'Invalid ticket reference'},400);
+  const ticket=await c.env.DB.prepare("SELECT t.id,t.status,t.booking_id FROM tickets t JOIN occurrences o ON o.id=t.occurrence_id JOIN experiences e ON e.id=o.experience_id WHERE o.id=? AND e.host_id=? AND t.reference=? AND datetime(o.ends_at)<=CURRENT_TIMESTAMP AND o.status IN ('scheduled','completed')").bind(c.req.param('id'),c.get('user').hostId,parsed.data.reference).first<{id:string;status:string;booking_id:string}>();
+  if(!ticket||ticket.status!=='valid')return c.json({error:'Ticket is not eligible for no-show reporting'},409);
+  await c.env.DB.prepare("INSERT OR IGNORE INTO attendance_reports(ticket_id,status,reported_by) VALUES(?,'no_show',?)").bind(ticket.id,c.get('user').id).run();
+  await c.env.DB.prepare("UPDATE host_transfers SET hold_reason='No-show report needs review' WHERE booking_id=? AND status='held'").bind(ticket.booking_id).run();
+  await audit(c.env,c.get('user').id,'ticket.no_show','ticket',ticket.id);
   return c.json({ok:true});
 });
 
 app.use('/api/admin/*',authenticated,requireRole('admin'));
-app.get('/api/admin/hosts',async c=>c.json({items:(await c.env.DB.prepare('SELECT h.*,u.email,a.stripe_account_id,a.charges_enabled FROM hosts h JOIN users u ON u.id=h.user_id LEFT JOIN connected_accounts a ON a.host_id=h.id ORDER BY h.created_at DESC').all()).results}));
+app.get('/api/admin/hosts',async c=>c.json({items:(await c.env.DB.prepare('SELECT h.*,u.email,a.stripe_account_id,a.transfer_ready FROM hosts h JOIN users u ON u.id=h.user_id LEFT JOIN connected_accounts a ON a.host_id=h.id ORDER BY h.created_at DESC').all()).results}));
 app.post('/api/admin/hosts/:id/approve',csrf,async c=>{
   await c.env.DB.prepare("UPDATE hosts SET status='approved' WHERE id=? AND status='pending'").bind(c.req.param('id')).run();
   await audit(c.env,c.get('user').id,'host.approve','host',c.req.param('id')!);
@@ -276,10 +302,45 @@ app.post('/api/admin/bookings/:id/refund',csrf,async c=>{
   try{const result=await refundBooking(c.env,c.req.param('id')!);await audit(c.env,c.get('user').id,'booking.refund','booking',c.req.param('id')!,result);return c.json(result);}
   catch(error){return c.json({error:error instanceof Error?error.message:'Refund failed'},409);}
 });
+app.get('/api/admin/occurrences',async c=>c.json({items:(await c.env.DB.prepare("SELECT o.id,o.status,o.starts_at,o.ends_at,o.reconfirmed_at,o.cancellation_requested_at,e.title,h.display_name AS host_name,(SELECT COUNT(*) FROM bookings b WHERE b.occurrence_id=o.id AND b.status='confirmed') AS confirmed_bookings FROM occurrences o JOIN experiences e ON e.id=o.experience_id JOIN hosts h ON h.id=e.host_id WHERE o.status='scheduled' AND (o.cancellation_requested_at IS NOT NULL OR datetime(o.ends_at)<=CURRENT_TIMESTAMP) ORDER BY o.starts_at DESC LIMIT 100").all()).results}));
+app.post('/api/admin/occurrences/:id/complete',csrf,async c=>{
+  const result=await c.env.DB.prepare("UPDATE occurrences SET status='completed',completed_at=CURRENT_TIMESTAMP WHERE id=? AND status='scheduled' AND reconfirmed_at IS NOT NULL AND cancellation_requested_at IS NULL AND datetime(ends_at)<=CURRENT_TIMESTAMP").bind(c.req.param('id')).run();
+  if(!result.meta.changes)return c.json({error:'Date must be reconfirmed, ended, and have no cancellation request'},409);
+  await audit(c.env,c.get('user').id,'occurrence.complete','occurrence',c.req.param('id')!);
+  return c.json({ok:true});
+});
+app.post('/api/admin/occurrences/:id/cancel',csrf,async c=>{
+  const occurrenceId=c.req.param('id')!;
+  const paid=await c.env.DB.prepare("SELECT COUNT(*) AS n FROM bookings WHERE occurrence_id=? AND status='confirmed' AND amount_minor>0").bind(occurrenceId).first<{n:number}>();
+  const pending=await c.env.DB.prepare("SELECT COUNT(*) AS n FROM bookings WHERE occurrence_id=? AND status='pending_payment'").bind(occurrenceId).first<{n:number}>();
+  if((paid?.n??0)>0||(pending?.n??0)>0)return c.json({error:'Refund all paid bookings and resolve pending checkouts before cancellation'},409);
+  const free=await c.env.DB.prepare("SELECT id,purchaser_email,reference FROM bookings WHERE occurrence_id=? AND status='confirmed' AND amount_minor=0").bind(occurrenceId).all<{id:string;purchaser_email:string;reference:string}>();
+  const result=await c.env.DB.prepare("UPDATE occurrences SET status='cancelled',cancelled_at=CURRENT_TIMESTAMP,cancellation_reason='Host or administrator cancellation' WHERE id=? AND status='scheduled'").bind(occurrenceId).run();
+  if(!result.meta.changes)return c.json({error:'Date unavailable'},409);
+  for(const booking of free.results){
+    await c.env.DB.batch([c.env.DB.prepare("UPDATE bookings SET status='cancelled' WHERE id=? AND status='confirmed'").bind(booking.id),c.env.DB.prepare("UPDATE tickets SET status='voided' WHERE booking_id=? AND status='valid'").bind(booking.id)]);
+    await queueEmail(c.env,`cancellation:${booking.id}`,booking.purchaser_email,'cancellation',{reference:booking.reference});
+  }
+  await audit(c.env,c.get('user').id,'occurrence.cancel','occurrence',occurrenceId);
+  return c.json({ok:true});
+});
+app.get('/api/admin/attendance',async c=>c.json({items:(await c.env.DB.prepare("SELECT r.ticket_id,r.status,r.reported_at,r.resolved_at,t.reference AS ticket_reference,b.reference AS booking_reference,b.id AS booking_id,e.title FROM attendance_reports r JOIN tickets t ON t.id=r.ticket_id JOIN bookings b ON b.id=t.booking_id JOIN occurrences o ON o.id=t.occurrence_id JOIN experiences e ON e.id=o.experience_id WHERE r.status='no_show' ORDER BY r.reported_at DESC LIMIT 100").all()).results}));
+app.post('/api/admin/attendance/:ticketId/resolve',csrf,async c=>{
+  const result=await c.env.DB.prepare("UPDATE attendance_reports SET resolved_at=CURRENT_TIMESTAMP WHERE ticket_id=? AND status='no_show' AND resolved_at IS NULL").bind(c.req.param('ticketId')).run();
+  if(!result.meta.changes)return c.json({error:'No open no-show report'},409);
+  await audit(c.env,c.get('user').id,'ticket.no_show.resolve','ticket',c.req.param('ticketId')!);
+  return c.json({ok:true});
+});
+app.get('/api/admin/payouts',async c=>c.json({items:(await c.env.DB.prepare("SELECT t.*,b.reference AS booking_reference,b.status AS booking_status,p.status AS payment_status,e.title,h.display_name AS host_name,o.status AS occurrence_status,o.reconfirmed_at,o.ends_at,a.transfer_ready,(SELECT COUNT(*) FROM tickets k LEFT JOIN attendance_reports r ON r.ticket_id=k.id WHERE k.booking_id=b.id AND k.status!='voided' AND r.ticket_id IS NULL) AS unreported,(SELECT COUNT(*) FROM tickets k JOIN attendance_reports r ON r.ticket_id=k.id WHERE k.booking_id=b.id AND r.status='no_show' AND r.resolved_at IS NULL) AS open_no_shows FROM host_transfers t JOIN bookings b ON b.id=t.booking_id JOIN payments p ON p.booking_id=b.id JOIN occurrences o ON o.id=b.occurrence_id JOIN experiences e ON e.id=o.experience_id JOIN hosts h ON h.id=t.host_id LEFT JOIN connected_accounts a ON a.host_id=t.host_id ORDER BY t.created_at DESC LIMIT 100").all()).results}));
+app.get('/api/admin/bank-payouts',async c=>c.json({items:(await c.env.DB.prepare("SELECT p.*,h.display_name AS host_name FROM connected_payouts p JOIN hosts h ON h.id=p.host_id ORDER BY p.updated_at DESC LIMIT 100").all()).results}));
+app.post('/api/admin/payouts/:bookingId/release',csrf,async c=>{
+  try{const result=await releaseHostEarnings(c.env,c.req.param('bookingId')!);await audit(c.env,c.get('user').id,'host_transfer.release','booking',c.req.param('bookingId')!,result);return c.json(result);}
+  catch(error){return c.json({error:error instanceof Error?error.message:'Transfer failed'},409);}
+});
 app.onError((error,c)=>{console.error('api_error',{path:c.req.path,message:error.message});return c.json({error:'Internal error'},500)});
 export default {
   fetch:app.fetch,
   async scheduled(_controller:ScheduledController,env:Env,ctx:ExecutionContext){
-    ctx.waitUntil(Promise.all([processEmailOutbox(env),reconcilePayments(env),reconcileFulfillment(env)]));
+    ctx.waitUntil(Promise.all([processEmailOutbox(env),reconcilePayments(env),reconcileFulfillment(env),reconcileHostTransfers(env)]));
   }
 };

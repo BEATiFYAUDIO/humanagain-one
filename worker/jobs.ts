@@ -10,6 +10,7 @@ function template(type:string,data:Record<string,unknown>) {
   else if(type==='host-approval'){subject='Your Human Again host profile is approved';body=`<p>Hi ${escape(data.name)},</p><p>Your host profile is approved. You can now submit experiences.</p>`;}
   else if(type==='tickets'){subject=`Your Human Again tickets · ${escape(data.reference)}`;body=`<p>Hi ${escape(data.name)},</p><p>Your booking ${escape(data.reference)} is confirmed.</p><ul>${(Array.isArray(data.ticketLinks)?data.ticketLinks:[]).map(url=>`<li><a href="${escape(url)}">View your ticket</a></li>`).join('')}</ul><p>Keep these links private. Each ticket may be checked in only once.</p>`;}
   else if(type==='refund'){subject=`Your Human Again refund · ${escape(data.reference)}`;body=`<p>Your booking ${escape(data.reference)} has been refunded. Its tickets are no longer valid.</p>`;}
+  else if(type==='cancellation'){subject=`Your Human Again date was cancelled · ${escape(data.reference)}`;body=`<p>Your booking ${escape(data.reference)} was cancelled. Its tickets are no longer valid.</p>`;}
   else throw new Error(`Unknown email template ${type}`);
   return {subject,html:`<!doctype html><html><body style="font-family:system-ui;color:#203d32;max-width:600px;margin:auto"><h1>humanagain.</h1>${body}<p>Real people. Real places. Real experiences.</p></body></html>`};
 }
@@ -30,11 +31,11 @@ export async function processEmailOutbox(env:Env) {
 }
 export async function reconcilePayments(env:Env) {
   if(env.PAYMENTS_ENABLED!=='true'||!env.STRIPE_SECRET_KEY)return;
-  const rows=await env.DB.prepare("SELECT b.id,b.stripe_checkout_id,b.stripe_account_id FROM bookings b WHERE b.status='pending_payment' AND b.stripe_checkout_id IS NOT NULL AND b.created_at<datetime('now','-2 minutes') ORDER BY b.created_at LIMIT 30").all<{id:string;stripe_checkout_id:string;stripe_account_id:string}>();
+  const rows=await env.DB.prepare("SELECT b.id,b.stripe_checkout_id FROM bookings b WHERE b.status='pending_payment' AND b.stripe_account_id IS NULL AND b.stripe_checkout_id IS NOT NULL AND b.created_at<datetime('now','-2 minutes') ORDER BY b.created_at LIMIT 30").all<{id:string;stripe_checkout_id:string}>();
   for(const row of rows.results){
     try{
-      const session=await stripe(env).checkout.sessions.retrieve(row.stripe_checkout_id,{},{stripeAccount:row.stripe_account_id});
-      if(session.payment_status==='paid'||session.status==='expired')await processCheckout(env,session,row.stripe_account_id);
+      const session=await stripe(env).checkout.sessions.retrieve(row.stripe_checkout_id);
+      if(session.payment_status==='paid'||session.status==='expired')await processCheckout(env,session);
     }catch(error){console.error('reconcile_failed',{bookingId:row.id,message:error instanceof Error?error.message:'unknown'});}
   }
 }
