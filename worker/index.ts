@@ -1,0 +1,273 @@
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import { z } from 'zod';
+import { authenticated, completeLogin, csrf, logout, requestLogin, requireRole } from './auth';
+import { hash, id, randomToken } from './crypto';
+import { audit, queueEmail } from './db';
+import { createBooking, handleStripeWebhook, refundBooking } from './commerce';
+import { stripe } from './stripe';
+import qrCode from 'qrcode-generator';
+import { processEmailOutbox, reconcilePayments, reconcileFulfillment } from './jobs';
+import { rateLimit } from './rate';
+import type { Env, Variables } from './types';
+
+const app=new Hono<{Bindings:Env;Variables:Variables}>();
+app.use('/api/*',async(c,next)=>cors({origin:c.env.FRONTEND_ORIGIN,credentials:true,allowMethods:['GET','POST','PATCH','DELETE'],allowHeaders:['Content-Type']})(c,next));
+app.get('/api/health',c=>c.json({ok:true,environment:c.env.APP_ENV,paymentsEnabled:c.env.PAYMENTS_ENABLED==='true'}));
+
+const registerSchema=z.object({email:z.email().max(254),name:z.string().trim().min(1).max(120),displayName:z.string().trim().min(1).max(120),bio:z.string().trim().max(3000).default(''),businessName:z.string().trim().max(120).optional()}).strict();
+app.post('/api/auth/host-register',csrf,rateLimit('register',5,3600),async c=>{
+  const parsed=registerSchema.safeParse(await c.req.json().catch(()=>null));
+  if(!parsed.success)return c.json({error:'Invalid registration'},400);
+  const {email,name,displayName,bio,businessName}=parsed.data;
+  const userId=id('usr'),hostId=id('host'),token=randomToken(),tokenId=id('auth');
+  try {await c.env.DB.batch([
+    c.env.DB.prepare("INSERT INTO users(id,email,name,role) VALUES(?,?,?,'host')").bind(userId,email,name),
+    c.env.DB.prepare('INSERT INTO hosts(id,user_id,display_name,bio,business_name) VALUES(?,?,?,?,?)').bind(hostId,userId,displayName,bio,businessName||null),
+    c.env.DB.prepare("INSERT INTO auth_tokens(id,user_id,email,purpose,token_hash,expires_at) VALUES(?,?,?,'verify',?,datetime('now','+24 hours'))").bind(tokenId,userId,email,await hash(token))
+  ]);}catch{return c.json({error:'Registration unavailable or email already exists'},409);}
+  await queueEmail(c.env,`verify:${tokenId}`,email,'host-registration',{name,url:`${c.env.FRONTEND_ORIGIN}/auth.html?verify=${token}`});
+  return c.json({ok:true},201);
+});
+app.post('/api/auth/verify',csrf,async c=>{
+  const token=z.object({token:z.string().min(20)}).safeParse(await c.req.json().catch(()=>null));
+  if(!token.success)return c.json({error:'Invalid token'},400);
+  const row=await c.env.DB.prepare("SELECT id,user_id FROM auth_tokens WHERE token_hash=? AND purpose='verify' AND used_at IS NULL AND expires_at>CURRENT_TIMESTAMP").bind(await hash(token.data.token)).first<{id:string;user_id:string}>();
+  if(!row)return c.json({error:'Invalid or expired token'},400);
+  await c.env.DB.batch([c.env.DB.prepare('UPDATE auth_tokens SET used_at=CURRENT_TIMESTAMP WHERE id=? AND used_at IS NULL').bind(row.id),c.env.DB.prepare('UPDATE users SET email_verified_at=CURRENT_TIMESTAMP WHERE id=?').bind(row.user_id)]);
+  return c.json({ok:true});
+});
+app.post('/api/auth/login',csrf,rateLimit('login',10,3600),async c=>{
+  const parsed=z.object({email:z.email()}).safeParse(await c.req.json().catch(()=>null));
+  if(!parsed.success)return c.json({error:'Invalid email'},400);
+  await requestLogin(c.env,parsed.data.email,c.env.FRONTEND_ORIGIN);
+  return c.json({ok:true});
+});
+app.post('/api/auth/complete',csrf,rateLimit('complete',20,3600),async c=>{
+  const parsed=z.object({token:z.string().min(20)}).safeParse(await c.req.json().catch(()=>null));
+  return parsed.success?completeLogin(c,parsed.data.token):c.json({error:'Invalid token'},400);
+});
+app.post('/api/auth/logout',csrf,logout);
+app.get('/api/auth/me',authenticated,c=>c.json({user:c.get('user')}));
+app.post('/api/auth/revoke-all',authenticated,csrf,async c=>{
+  await c.env.DB.prepare('UPDATE sessions SET revoked_at=CURRENT_TIMESTAMP WHERE user_id=? AND revoked_at IS NULL').bind(c.get('user').id).run();
+  return c.json({ok:true});
+});
+
+app.get('/api/categories',async c=>c.json({items:(await c.env.DB.prepare('SELECT id,name FROM categories WHERE active=1 ORDER BY name').all()).results}));
+app.get('/api/experiences',async c=>{
+  const query=z.object({category:z.string().optional(),location:z.string().max(100).optional(),q:z.string().max(100).optional(),maxPrice:z.coerce.number().int().min(0).optional(),featured:z.enum(['true','false']).optional()}).safeParse(c.req.query());
+  if(!query.success)return c.json({error:'Invalid filters'},400);
+  const {category,location,q,maxPrice,featured}=query.data;
+  const rows=await c.env.DB.prepare(`SELECT e.id,e.title,e.description,e.location,e.duration_minutes,e.price_minor,e.currency,e.featured,c.name AS category,h.display_name AS host_name,i.object_key AS image_key,MIN(o.starts_at) AS next_date FROM experiences e JOIN hosts h ON h.id=e.host_id JOIN categories c ON c.id=e.category_id JOIN occurrences o ON o.experience_id=e.id AND o.status='scheduled' AND datetime(o.starts_at)>CURRENT_TIMESTAMP LEFT JOIN experience_images i ON i.experience_id=e.id AND i.sort_order=0 WHERE e.status='published' AND h.status='approved' AND (? IS NULL OR e.category_id=?) AND (? IS NULL OR e.location LIKE '%'||?||'%') AND (? IS NULL OR e.title LIKE '%'||?||'%' OR e.description LIKE '%'||?||'%') AND (? IS NULL OR e.price_minor<=?) AND (? IS NULL OR e.featured=?) GROUP BY e.id ORDER BY e.featured DESC,next_date ASC LIMIT 50`)
+    .bind(category||null,category||null,location||null,location||null,q||null,q||null,q||null,maxPrice??null,maxPrice??null,featured?1:null,featured?Number(featured==='true'):null).all();
+  return c.json({items:rows.results});
+});
+app.get('/api/experiences/:id',async c=>{
+  const item=await c.env.DB.prepare(`SELECT e.*,c.name AS category,h.display_name AS host_name,h.bio AS host_bio FROM experiences e JOIN hosts h ON h.id=e.host_id JOIN categories c ON c.id=e.category_id WHERE e.id=? AND e.status='published' AND h.status='approved'`).bind(c.req.param('id')).first();
+  if(!item)return c.json({error:'Not found'},404);
+  const dates=await c.env.DB.prepare("SELECT id,starts_at,ends_at,timezone,capacity-reserved-sold AS available FROM occurrences WHERE experience_id=? AND status='scheduled' AND datetime(starts_at)>CURRENT_TIMESTAMP ORDER BY starts_at").bind(c.req.param('id')).all();
+  const images=await c.env.DB.prepare('SELECT object_key,alt_text FROM experience_images WHERE experience_id=? ORDER BY sort_order').bind(c.req.param('id')).all();
+  return c.json({item,dates:dates.results,images:images.results});
+});
+app.get('/api/images/:key',async c=>{
+  const key=c.req.param('key');
+  if(!/^[a-zA-Z0-9_-]+\.(webp|jpeg|png)$/.test(key))return c.notFound();
+  const image=await c.env.IMAGES.get(key);
+  if(!image)return c.notFound();
+  return new Response(image.body,{headers:{'Content-Type':image.httpMetadata?.contentType||'image/webp','Cache-Control':'public,max-age=3600'}});
+});
+app.post('/api/bookings',csrf,rateLimit('booking',20,3600),createBooking);
+app.get('/api/bookings/:reference',async c=>{
+  const row=await c.env.DB.prepare('SELECT reference,status,quantity,amount_minor,currency FROM bookings WHERE reference=?').bind(c.req.param('reference')).first();
+  return row?c.json(row):c.json({error:'Not found'},404);
+});
+app.get('/api/tickets/:token',async c=>{
+  const token=c.req.param('token');
+  if(!/^[a-f0-9]{64}$/.test(token))return c.json({error:'Not found'},404);
+  const ticket=await c.env.DB.prepare(`SELECT t.id,t.reference,t.status,b.reference AS booking_reference,b.purchaser_name,e.title,e.location,e.meeting_instructions,o.starts_at,o.timezone,h.display_name AS host_name FROM tickets t JOIN bookings b ON b.id=t.booking_id JOIN occurrences o ON o.id=t.occurrence_id JOIN experiences e ON e.id=o.experience_id JOIN hosts h ON h.id=e.host_id WHERE t.token_hash=?`).bind(await hash(token)).first();
+  c.header('Cache-Control','private, no-store');
+  c.header('Referrer-Policy','no-referrer');
+  return ticket?c.json({ticket}):c.json({error:'Not found'},404);
+});
+app.get('/api/tickets/:token/qr',async c=>{
+  const token=c.req.param('token');
+  if(!/^[a-f0-9]{64}$/.test(token))return c.notFound();
+  const ticket=await c.env.DB.prepare('SELECT id FROM tickets WHERE token_hash=?').bind(await hash(token)).first();
+  if(!ticket)return c.notFound();
+  const qr=qrCode(0,'M');
+  qr.addData(`${c.env.FRONTEND_ORIGIN}/ticket.html?token=${token}`);
+  qr.make();
+  return new Response(qr.createSvgTag({cellSize:5,margin:4}),{headers:{'Content-Type':'image/svg+xml','Cache-Control':'private,max-age=300','X-Content-Type-Options':'nosniff'}});
+});
+app.post('/api/stripe/webhook',handleStripeWebhook);
+
+app.use('/api/host/*',authenticated,requireRole('host'));
+app.get('/api/host/profile',async c=>{
+  const user=c.get('user');
+  const host=await c.env.DB.prepare('SELECT h.*,a.stripe_account_id,a.charges_enabled,a.payouts_enabled,a.details_submitted FROM hosts h LEFT JOIN connected_accounts a ON a.host_id=h.id WHERE h.id=?').bind(user.hostId).first();
+  return c.json({host});
+});
+app.patch('/api/host/profile',csrf,async c=>{
+  const parsed=z.object({displayName:z.string().trim().min(1).max(120),bio:z.string().trim().max(3000),businessName:z.string().trim().max(120).optional()}).safeParse(await c.req.json().catch(()=>null));
+  if(!parsed.success)return c.json({error:'Invalid profile'},400);
+  await c.env.DB.prepare('UPDATE hosts SET display_name=?,bio=?,business_name=? WHERE id=?').bind(parsed.data.displayName,parsed.data.bio,parsed.data.businessName||null,c.get('user').hostId).run();
+  return c.json({ok:true});
+});
+app.post('/api/host/images',csrf,async c=>{
+  const form=await c.req.formData();
+  const file=form.get('file'),purpose=form.get('purpose'),experienceId=form.get('experienceId');
+  if(!(file instanceof File)||file.size>5_000_000||file.size<16||!['profile','experience'].includes(String(purpose)))return c.json({error:'Invalid image'},400);
+  if(purpose==='experience'){
+    const owned=await c.env.DB.prepare('SELECT id FROM experiences WHERE id=? AND host_id=?').bind(experienceId,c.get('user').hostId).first();
+    if(!owned)return c.json({error:'Experience not found'},404);
+  }
+  const bytes=new Uint8Array(await file.arrayBuffer());
+  const webp=bytes[0]===82&&bytes[1]===73&&bytes[2]===70&&bytes[3]===70&&bytes[8]===87&&bytes[9]===69&&bytes[10]===66&&bytes[11]===80;
+  const png=bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71;
+  const jpeg=bytes[0]===255&&bytes[1]===216&&bytes[2]===255;
+  const extension=webp?'webp':png?'png':jpeg?'jpeg':null;
+  if(!extension)return c.json({error:'Only WebP, PNG and JPEG images are accepted'},400);
+  const key=`${crypto.randomUUID().replaceAll('-','')}.${extension}`;
+  await c.env.IMAGES.put(key,bytes,{httpMetadata:{contentType:`image/${extension}`}});
+  if(purpose==='profile')await c.env.DB.prepare('UPDATE hosts SET photo_key=? WHERE id=?').bind(key,c.get('user').hostId).run();
+  else await c.env.DB.prepare('INSERT INTO experience_images(id,experience_id,object_key,alt_text,sort_order) VALUES(?,?,?,?,(SELECT COALESCE(MAX(sort_order),-1)+1 FROM experience_images WHERE experience_id=?))').bind(id('img'),experienceId,key,String(form.get('altText')||'Experience photo').slice(0,200),experienceId).run();
+  return c.json({key},201);
+});
+app.post('/api/host/stripe/onboarding',csrf,async c=>{
+  const hostId=c.get('user').hostId;
+  const host=await c.env.DB.prepare('SELECT h.status,u.email,a.stripe_account_id FROM hosts h JOIN users u ON u.id=h.user_id LEFT JOIN connected_accounts a ON a.host_id=h.id WHERE h.id=?').bind(hostId).first<{status:string;email:string;stripe_account_id:string|null}>();
+  if(!host||host.status==='suspended')return c.json({error:'Host unavailable'},403);
+  const client=stripe(c.env);
+  let accountId=host.stripe_account_id;
+  if(!accountId){
+    const account=await client.v2.core.accounts.create({
+      contact_email:host.email,
+      display_name:host.email.split('@')[0],
+      identity:{country:'CA'},
+      configuration:{merchant:{capabilities:{card_payments:{requested:true}}}},
+      defaults:{responsibilities:{fees_collector:'stripe',losses_collector:'stripe'}},
+      dashboard:'full',
+      include:['defaults','configuration.merchant']
+    },{idempotencyKey:`ha-connect-${hostId}`});
+    if(account.defaults?.responsibilities?.fees_collector!=='stripe')return c.json({error:'Unexpected Stripe fee configuration'},500);
+    accountId=account.id;
+    await c.env.DB.prepare("INSERT OR IGNORE INTO connected_accounts(host_id,stripe_account_id,fee_payer) VALUES(?,?,'stripe')").bind(hostId,accountId).run();
+  }
+  const link=await client.v2.core.accountLinks.create({account:accountId,use_case:{type:'account_onboarding',account_onboarding:{refresh_url:`${c.env.FRONTEND_ORIGIN}/host.html?stripe=refresh`,return_url:`${c.env.FRONTEND_ORIGIN}/host.html?stripe=return`}}});
+  return c.json({url:link.url});
+});
+app.get('/api/host/stripe/readiness',async c=>{
+  const row=await c.env.DB.prepare('SELECT stripe_account_id FROM connected_accounts WHERE host_id=?').bind(c.get('user').hostId).first<{stripe_account_id:string}>();
+  if(!row)return c.json({connected:false,ready:false});
+  const account=await stripe(c.env).v2.core.accounts.retrieve(row.stripe_account_id,{include:['defaults','configuration.merchant','requirements']});
+  const ready=account.configuration?.merchant?.capabilities?.card_payments?.status==='active' && account.defaults?.responsibilities?.fees_collector==='stripe';
+  const payoutsEnabled=account.configuration?.merchant?.capabilities?.stripe_balance?.payouts?.status==='active';
+  await c.env.DB.prepare('UPDATE connected_accounts SET charges_enabled=?,payouts_enabled=?,details_submitted=?,updated_at=CURRENT_TIMESTAMP WHERE host_id=?').bind(Number(ready),Number(payoutsEnabled),Number(ready),c.get('user').hostId).run();
+  return c.json({connected:true,ready,payoutsEnabled,detailsSubmitted:ready});
+});
+
+const experienceSchema=z.object({categoryId:z.string(),title:z.string().trim().min(3).max(160),description:z.string().trim().min(20).max(10000),location:z.string().trim().min(2).max(200),meetingInstructions:z.string().max(2000).default(''),durationMinutes:z.number().int().min(15).max(10080),priceMinor:z.number().int().min(0).max(10000000),currency:z.literal('cad').default('cad'),included:z.string().max(2000).default(''),bring:z.string().max(2000).default(''),phonePolicy:z.string().max(2000).default(''),accessibility:z.string().max(2000).default(''),cancellationPolicy:z.string().max(2000).default('')}).strict();
+app.post('/api/host/experiences',csrf,async c=>{
+  const parsed=experienceSchema.safeParse(await c.req.json().catch(()=>null));
+  if(!parsed.success)return c.json({error:'Invalid experience'},400);
+  const e=parsed.data,experienceId=id('exp');
+  await c.env.DB.prepare('INSERT INTO experiences(id,host_id,category_id,title,description,location,meeting_instructions,duration_minutes,price_minor,currency,included,bring,phone_policy,accessibility,cancellation_policy) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+    .bind(experienceId,c.get('user').hostId,e.categoryId,e.title,e.description,e.location,e.meetingInstructions,e.durationMinutes,e.priceMinor,e.currency,e.included,e.bring,e.phonePolicy,e.accessibility,e.cancellationPolicy).run();
+  return c.json({id:experienceId},201);
+});
+app.get('/api/host/experiences',async c=>c.json({items:(await c.env.DB.prepare('SELECT * FROM experiences WHERE host_id=? ORDER BY created_at DESC').bind(c.get('user').hostId).all()).results}));
+app.patch('/api/host/experiences/:id',csrf,async c=>{
+  const parsed=experienceSchema.safeParse(await c.req.json().catch(()=>null));
+  if(!parsed.success)return c.json({error:'Invalid experience'},400);
+  const e=parsed.data;
+  const result=await c.env.DB.prepare("UPDATE experiences SET category_id=?,title=?,description=?,location=?,meeting_instructions=?,duration_minutes=?,price_minor=?,currency=?,included=?,bring=?,phone_policy=?,accessibility=?,cancellation_policy=?,status='draft',updated_at=CURRENT_TIMESTAMP WHERE id=? AND host_id=? AND status IN ('draft','pending')")
+    .bind(e.categoryId,e.title,e.description,e.location,e.meetingInstructions,e.durationMinutes,e.priceMinor,e.currency,e.included,e.bring,e.phonePolicy,e.accessibility,e.cancellationPolicy,c.req.param('id'),c.get('user').hostId).run();
+  return result.meta.changes?c.json({ok:true}):c.json({error:'Unavailable'},409);
+});
+app.post('/api/host/experiences/:id/submit',csrf,async c=>{
+  const result=await c.env.DB.prepare("UPDATE experiences SET status='pending',updated_at=CURRENT_TIMESTAMP WHERE id=? AND host_id=? AND status='draft'").bind(c.req.param('id'),c.get('user').hostId).run();
+  return result.meta.changes?c.json({ok:true}):c.json({error:'Unavailable'},409);
+});
+app.post('/api/host/experiences/:id/occurrences',csrf,async c=>{
+  const parsed=z.object({startsAt:z.iso.datetime({offset:true}),endsAt:z.iso.datetime({offset:true}),timezone:z.string().min(3).max(80),capacity:z.number().int().min(1).max(10000)}).safeParse(await c.req.json().catch(()=>null));
+  if(!parsed.success||Date.parse(parsed.data.endsAt)<=Date.parse(parsed.data.startsAt))return c.json({error:'Invalid occurrence'},400);
+  const owner=await c.env.DB.prepare('SELECT id FROM experiences WHERE id=? AND host_id=?').bind(c.req.param('id'),c.get('user').hostId).first();
+  if(!owner)return c.json({error:'Not found'},404);
+  const occurrenceId=id('occ');
+  await c.env.DB.prepare('INSERT INTO occurrences(id,experience_id,starts_at,ends_at,timezone,capacity) VALUES(?,?,?,?,?,?)').bind(occurrenceId,c.req.param('id'),new Date(parsed.data.startsAt).toISOString(),new Date(parsed.data.endsAt).toISOString(),parsed.data.timezone,parsed.data.capacity).run();
+  return c.json({id:occurrenceId},201);
+});
+app.get('/api/host/experiences/:id/occurrences',async c=>c.json({items:(await c.env.DB.prepare('SELECT o.*,o.capacity-o.reserved-o.sold AS available FROM occurrences o JOIN experiences e ON e.id=o.experience_id WHERE e.id=? AND e.host_id=? ORDER BY o.starts_at').bind(c.req.param('id'),c.get('user').hostId).all()).results}));
+app.post('/api/host/occurrences/:id/cancel',csrf,async c=>{
+  const active=await c.env.DB.prepare("SELECT COUNT(*) AS n FROM bookings WHERE occurrence_id=? AND status IN ('pending_payment','confirmed')").bind(c.req.param('id')).first<{n:number}>();
+  if((active?.n??0)>0)return c.json({error:'Bookings must be refunded or resolved before cancellation'},409);
+  const result=await c.env.DB.prepare("UPDATE occurrences SET status='cancelled' WHERE id=? AND status='scheduled' AND experience_id IN (SELECT id FROM experiences WHERE host_id=?)").bind(c.req.param('id'),c.get('user').hostId).run();
+  if(!result.meta.changes)return c.json({error:'Unavailable'},409);
+  await audit(c.env,c.get('user').id,'occurrence.cancel','occurrence',c.req.param('id')!);
+  return c.json({ok:true});
+});
+app.get('/api/host/overview',async c=>{
+  const hostId=c.get('user').hostId;
+  const metrics=await c.env.DB.prepare("SELECT COUNT(*) AS bookings,COALESCE(SUM(CASE WHEN status='confirmed' THEN quantity ELSE 0 END),0) AS tickets_sold,COALESCE(SUM(CASE WHEN status='confirmed' THEN amount_minor ELSE 0 END),0) AS gross_minor,COALESCE(SUM(CASE WHEN status='confirmed' THEN fee_minor ELSE 0 END),0) AS commission_minor FROM bookings WHERE host_id=?").bind(hostId).first();
+  const upcoming=await c.env.DB.prepare("SELECT o.id,o.starts_at,o.timezone,o.capacity,o.sold,e.title FROM occurrences o JOIN experiences e ON e.id=o.experience_id WHERE e.host_id=? AND o.status='scheduled' AND datetime(o.starts_at)>CURRENT_TIMESTAMP ORDER BY o.starts_at LIMIT 20").bind(hostId).all();
+  return c.json({metrics,upcoming:upcoming.results});
+});
+app.get('/api/host/bookings',async c=>c.json({items:(await c.env.DB.prepare('SELECT b.id,b.reference,b.status,b.purchaser_name,b.quantity,b.amount_minor,b.fee_minor,b.currency,b.created_at,o.starts_at,e.title FROM bookings b JOIN occurrences o ON o.id=b.occurrence_id JOIN experiences e ON e.id=o.experience_id WHERE b.host_id=? ORDER BY b.created_at DESC LIMIT 100').bind(c.get('user').hostId).all()).results}));
+app.get('/api/host/occurrences/:id/attendees',async c=>{
+  const rows=await c.env.DB.prepare(`SELECT t.reference,t.status,b.purchaser_name,b.quantity FROM tickets t JOIN bookings b ON b.id=t.booking_id JOIN occurrences o ON o.id=t.occurrence_id JOIN experiences e ON e.id=o.experience_id WHERE o.id=? AND e.host_id=? ORDER BY b.purchaser_name`).bind(c.req.param('id'),c.get('user').hostId).all();
+  return c.json({items:rows.results});
+});
+app.post('/api/host/occurrences/:id/checkin',csrf,async c=>{
+  const parsed=z.object({reference:z.string().min(5).max(128)}).safeParse(await c.req.json().catch(()=>null));
+  if(!parsed.success)return c.json({error:'Invalid reference'},400);
+  const value=parsed.data.reference;
+  const digest=await hash(value);
+  const ticket=await c.env.DB.prepare(`SELECT t.id,t.status FROM tickets t JOIN occurrences o ON o.id=t.occurrence_id JOIN experiences e ON e.id=o.experience_id WHERE t.occurrence_id=? AND e.host_id=? AND (t.reference=? OR t.token_hash=?)`).bind(c.req.param('id'),c.get('user').hostId,value,digest).first<{id:string;status:string}>();
+  if(!ticket)return c.json({error:'Ticket not found for this occurrence'},404);
+  if(ticket.status!=='valid')return c.json({error:'Ticket already used or voided'},409);
+  const updated=await c.env.DB.prepare("UPDATE tickets SET status='redeemed',redeemed_at=CURRENT_TIMESTAMP WHERE id=? AND status='valid'").bind(ticket.id).run();
+  if(!updated.meta.changes)return c.json({error:'Ticket already used'},409);
+  await c.env.DB.prepare('INSERT OR IGNORE INTO checkins(id,ticket_id,host_id) VALUES(?,?,?)').bind(id('checkin'),ticket.id,c.get('user').hostId).run();
+  return c.json({ok:true});
+});
+
+app.use('/api/admin/*',authenticated,requireRole('admin'));
+app.get('/api/admin/hosts',async c=>c.json({items:(await c.env.DB.prepare('SELECT h.*,u.email,a.stripe_account_id,a.charges_enabled FROM hosts h JOIN users u ON u.id=h.user_id LEFT JOIN connected_accounts a ON a.host_id=h.id ORDER BY h.created_at DESC').all()).results}));
+app.post('/api/admin/hosts/:id/approve',csrf,async c=>{
+  await c.env.DB.prepare("UPDATE hosts SET status='approved' WHERE id=? AND status='pending'").bind(c.req.param('id')).run();
+  await audit(c.env,c.get('user').id,'host.approve','host',c.req.param('id')!);
+  const row=await c.env.DB.prepare('SELECT u.email,h.display_name FROM hosts h JOIN users u ON u.id=h.user_id WHERE h.id=?').bind(c.req.param('id')).first<{email:string;display_name:string}>();
+  if(row)await queueEmail(c.env,`host-approved:${c.req.param('id')}`,row.email,'host-approval',{name:row.display_name});
+  return c.json({ok:true});
+});
+app.get('/api/admin/experiences',async c=>c.json({items:(await c.env.DB.prepare('SELECT e.*,h.display_name AS host_name FROM experiences e JOIN hosts h ON h.id=e.host_id ORDER BY e.created_at DESC').all()).results}));
+app.post('/api/admin/experiences/:id/approve',csrf,async c=>{
+  const result=await c.env.DB.prepare("UPDATE experiences SET status='published',updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='pending'").bind(c.req.param('id')).run();
+  if(!result.meta.changes)return c.json({error:'Unavailable'},409);
+  await audit(c.env,c.get('user').id,'experience.approve','experience',c.req.param('id')!);
+  return c.json({ok:true});
+});
+app.patch('/api/admin/settings/commission',csrf,async c=>{
+  const parsed=z.object({basisPoints:z.number().int().min(0).max(5000)}).safeParse(await c.req.json().catch(()=>null));
+  if(!parsed.success)return c.json({error:'Invalid commission'},400);
+  await c.env.DB.prepare("UPDATE platform_settings SET value=?,updated_at=CURRENT_TIMESTAMP WHERE key='commission_bps'").bind(String(parsed.data.basisPoints)).run();
+  await audit(c.env,c.get('user').id,'commission.update','setting','commission_bps',parsed.data);
+  return c.json({ok:true});
+});
+app.get('/api/admin/metrics',async c=>{
+  const row=await c.env.DB.prepare(`SELECT (SELECT COUNT(*) FROM bookings) bookings,(SELECT COALESCE(SUM(amount_minor),0) FROM bookings WHERE status='confirmed') gross_minor,(SELECT COALESCE(SUM(fee_minor),0) FROM bookings WHERE status='confirmed') commission_minor,(SELECT COUNT(*) FROM hosts WHERE status='approved') active_hosts,(SELECT COUNT(*) FROM experiences WHERE status='published') published_experiences,(SELECT COUNT(*) FROM tickets) tickets_issued,(SELECT COUNT(*) FROM tickets WHERE status='redeemed') checked_in`).first();
+  return c.json(row);
+});
+app.get('/api/admin/bookings',async c=>c.json({items:(await c.env.DB.prepare('SELECT b.id,b.reference,b.status,b.purchaser_name,b.purchaser_email,b.amount_minor,b.fee_minor,b.currency,b.created_at,e.title AS experience FROM bookings b JOIN occurrences o ON o.id=b.occurrence_id JOIN experiences e ON e.id=o.experience_id ORDER BY b.created_at DESC LIMIT 100').all()).results}));
+app.post('/api/admin/bookings/:id/refund',csrf,async c=>{
+  try{const result=await refundBooking(c.env,c.req.param('id')!);await audit(c.env,c.get('user').id,'booking.refund','booking',c.req.param('id')!,result);return c.json(result);}
+  catch(error){return c.json({error:error instanceof Error?error.message:'Refund failed'},409);}
+});
+app.onError((error,c)=>{console.error('api_error',{path:c.req.path,message:error.message});return c.json({error:'Internal error'},500)});
+export default {
+  fetch:app.fetch,
+  async scheduled(_controller:ScheduledController,env:Env,ctx:ExecutionContext){
+    ctx.waitUntil(Promise.all([processEmailOutbox(env),reconcilePayments(env),reconcileFulfillment(env)]));
+  }
+};

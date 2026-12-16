@@ -1,0 +1,33 @@
+name = "humanagain-api"
+main = "worker/index.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[vars]
+APP_ENV = "production"
+FRONTEND_ORIGIN = "https://humanagain.one"
+PAYMENTS_ENABLED = "false"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "humanagain-production"
+database_id = "REPLACE_WITH_PRODUCTION_D1_ID"
+
+[[r2_buckets]]
+binding = "IMAGES"
+bucket_name = "humanagain-production-images"
+
+[env.staging]
+name = "humanagain-api-staging"
+vars = { APP_ENV = "staging", FRONTEND_ORIGIN = "https://humanagain.one", PAYMENTS_ENABLED = "false" }
+d1_databases = [{ binding = "DB", database_name = "humanagain-staging", database_id = "4b64e10d-d023-4ce7-99b2-7fb3ade305d6" }]
+r2_buckets = [{ binding = "IMAGES", bucket_name = "humanagain-staging-images" }]
+
+[env.development]
+name = "humanagain-api-development"
+vars = { APP_ENV = "development", FRONTEND_ORIGIN = "http://localhost:8000", PAYMENTS_ENABLED = "false" }
+d1_databases = [{ binding = "DB", database_name = "humanagain-development", database_id = "00000000-0000-0000-0000-000000000001" }]
+r2_buckets = [{ binding = "IMAGES", bucket_name = "humanagain-development-images" }]

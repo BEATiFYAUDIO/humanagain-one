@@ -1,10 +1,54 @@
-const experiences=[
-{category:'Gather',title:'A table for strangers',place:'Caledon',time:'3 hours',price:85,image:'dinner',alt:'Friends sharing a meal at an outdoor table',description:'A slow, shared meal with good food and genuine conversation.',details:'Gather around a communal table, put your phone away and share an evening of real conversation. Come solo or bring a friend.'},
-{category:'Explore',title:'Back to the woods',place:'Halton Hills',time:'2.5 hours',price:35,image:'hike',alt:'A small group hiking through a forest',description:'Take the scenic route and reconnect with the natural world.',details:'Follow a small group along a woodland trail at an easy pace. Enjoy quiet moments, fresh air and conversation without digital distractions.'},
-{category:'Create',title:'Something made by hand',place:'Guelph',time:'2 hours',price:75,image:'pottery',alt:'An artisan shaping a clay pot by hand',description:'Get your hands dirty and discover the pleasure of making.',details:'Learn to work with clay in a relaxed, hands-on studio session. All levels are welcome, and no prior experience is needed for this concept.'}];
-const list=document.querySelector('#cards'), modal=document.querySelector('#modal'), body=document.querySelector('#modalBody');
-function render(filter='all'){const shown=experiences.filter(x=>filter==='all'||x.category===filter);list.replaceChildren();for(const e of shown){const button=document.createElement('button');button.className='experience';button.innerHTML='<div class="card-photo"><img src="assets/'+e.image+'.webp" alt="'+e.alt+'"><span class="tag">'+e.category+'</span></div><div class="metadata">'+e.place+' · '+e.time+'</div><h3>'+e.title+'</h3><p class="description">'+e.description+'</p><div class="price">$'+e.price+' CAD / person</div>';button.addEventListener('click',()=>showExperience(e));list.appendChild(button)}document.querySelector('#result').textContent=shown.length+' sample experiences shown.'}
+const API='https://api.humanagain.one';
+const cards=document.querySelector('#cards'),modal=document.querySelector('#modal'),body=document.querySelector('#modalBody');
+let experiences=[];
+const money=(minor,currency='cad')=>new Intl.NumberFormat('en-CA',{style:'currency',currency:currency.toUpperCase()}).format(minor/100);
+const imageUrl=key=>/^[a-zA-Z0-9_-]+\.(webp|jpeg|png)$/.test(key||'')?`${API}/api/images/${key}`:'assets/campfire.webp';
+const node=(tag,className,text)=>{const e=document.createElement(tag);if(className)e.className=className;if(text!==undefined)e.textContent=text;return e};
+function render(filter='all'){
+  const shown=experiences.filter(e=>filter==='all'||e.category===filter);
+  cards.replaceChildren();
+  for(const e of shown){
+    const card=node('button','experience');card.type='button';
+    const photo=node('div','card-photo'),img=node('img'),tag=node('span','tag',e.category);
+    img.src=imageUrl(e.image_key);img.alt=e.title;photo.append(img,tag);
+    card.append(photo,node('div','metadata',`${e.location} · ${e.duration_minutes} minutes`),node('h3','',e.title),node('p','description',e.description),node('div','price',`${money(e.price_minor,e.currency)} / person`));
+    card.addEventListener('click',()=>showExperience(e.id));cards.append(card);
+  }
+  document.querySelector('#result').textContent=`${shown.length} experiences shown.`;
+  document.querySelector('#marketStatus').textContent=shown.length?'':'No upcoming experiences are available yet.';
+}
+async function load(){
+  try{const response=await fetch(`${API}/api/experiences`);if(!response.ok)throw Error('unavailable');experiences=(await response.json()).items;render();}
+  catch{document.querySelector('#marketStatus').textContent='Experiences are temporarily unavailable. Please check back soon.';}
+}
 for(const b of document.querySelectorAll('[data-filter]'))b.addEventListener('click',()=>{for(const x of document.querySelectorAll('[data-filter]')){x.classList.toggle('selected',x===b);x.setAttribute('aria-pressed',String(x===b))}render(b.dataset.filter)});
-function showExperience(e){body.innerHTML='<img src="assets/'+e.image+'.webp" alt="'+e.alt+'"><p class="eyebrow green">'+e.category+' · '+e.place+'</p><h2 id="modalTitle">'+e.title+'</h2><p>'+e.details+'</p><p><strong>$'+e.price+' CAD per person · '+e.time+'</strong></p><div class="notice">Illustrative listing only. No real date, host or tickets are available.</div><label for="guests">Guests</label><select id="guests"><option>1</option><option>2</option><option>3</option><option>4</option></select><button class="button dark" id="demoBooking">Preview booking · $'+e.price+'</button><p id="bookingStatus" aria-live="polite"></p>';const select=body.querySelector('#guests'),button=body.querySelector('#demoBooking');select.addEventListener('change',()=>button.textContent='Preview booking · $'+e.price*Number(select.value));button.addEventListener('click',()=>{body.querySelector('#bookingStatus').textContent='Demo complete. No reservation made and no payment taken.';button.disabled=true});modal.showModal()}
-document.querySelector('#hostButton').addEventListener('click',()=>{body.innerHTML='<p class="eyebrow green">HOST WITH HUMAN AGAIN</p><h2 id="modalTitle">Bring your experience to life.</h2><p>Imagine sharing your existing experience with people who want to unplug. Try the sample host application.</p><form id="hostForm"><label for="hostName">Experience or business name</label><input id="hostName" required placeholder="Your experience"><label for="category">Category</label><select id="category"><option>Gather</option><option>Explore</option><option>Create</option></select><label for="where">Location</label><input id="where" placeholder="City, region" required><label for="aboutExperience">About the experience</label><textarea id="aboutExperience" rows="3" required placeholder="What will guests do together?"></textarea><button class="button dark" type="submit">Preview application</button><p class="small">Prototype only. Nothing is sent or saved.</p><p id="hostStatus" aria-live="polite"></p></form>';body.querySelector('form').addEventListener('submit',e=>{e.preventDefault();body.querySelector('#hostStatus').textContent='Demo complete. No application was sent or stored.'});modal.showModal()});
-document.querySelector('#closeModal').addEventListener('click',()=>modal.close());modal.addEventListener('click',e=>{if(e.target===modal)modal.close()});render();
+async function showExperience(id){
+  body.replaceChildren(node('p','', 'Loading experience…'));modal.showModal();
+  try{
+    const response=await fetch(`${API}/api/experiences/${encodeURIComponent(id)}`);if(!response.ok)throw Error('unavailable');
+    const {item,dates,images}=await response.json();body.replaceChildren();
+    const img=node('img');img.src=imageUrl(images[0]?.object_key);img.alt=images[0]?.alt_text||item.title;
+    const title=node('h2','',item.title);title.id='modalTitle';
+    body.append(img,node('p','eyebrow green',`${item.category} · ${item.location}`),title,node('p','',item.description),node('p','',`${money(item.price_minor,item.currency)} per person · ${item.duration_minutes} minutes`));
+    if(item.included)body.append(node('p','',`Included: ${item.included}`));
+    if(item.accessibility)body.append(node('p','',`Accessibility: ${item.accessibility}`));
+    if(item.cancellation_policy)body.append(node('p','',`Cancellation: ${item.cancellation_policy}`));
+    if(!dates.length){body.append(node('p','notice','No dates are currently available.'));return;}
+    const form=node('form');const dateLabel=node('label','', 'Date');const select=node('select');select.required=true;
+    for(const date of dates){const option=node('option','',`${new Intl.DateTimeFormat('en-CA',{dateStyle:'full',timeStyle:'short',timeZone:date.timezone}).format(new Date(date.starts_at))} · ${date.available} spots`);option.value=date.id;option.disabled=date.available<1;select.append(option)}
+    const quantity=node('select');for(let i=1;i<=Math.min(10,Math.max(...dates.map(d=>d.available)));i++){const option=node('option','',String(i));option.value=String(i);quantity.append(option)}
+    const name=node('input'),email=node('input');name.required=email.required=true;name.maxLength=120;email.type='email';email.maxLength=254;name.autocomplete='name';email.autocomplete='email';
+    const button=node('button','button dark',item.price_minor?'Continue to secure checkout':'Reserve free ticket');button.type='submit';
+    const status=node('p');status.setAttribute('aria-live','polite');
+    form.append(dateLabel,select,node('label','','Tickets'),quantity,node('label','','Your name'),name,node('label','','Email for your tickets'),email,button,status);body.append(form);
+    form.addEventListener('submit',async event=>{event.preventDefault();button.disabled=true;status.textContent='Reserving your tickets…';try{
+      const result=await fetch(`${API}/api/bookings`,{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({occurrenceId:select.value,quantity:Number(quantity.value),name:name.value,email:email.value})});
+      const booking=await result.json();if(!result.ok)throw Error(booking.error||'Booking unavailable');
+      if(booking.checkoutUrl)location.assign(booking.checkoutUrl);else location.assign(`booking.html?reference=${encodeURIComponent(booking.bookingReference)}`);
+    }catch(error){status.textContent=error.message;button.disabled=false}});
+  }catch{body.replaceChildren(node('p','notice','This experience is temporarily unavailable.'))}
+}
+document.querySelector('#hostButton').addEventListener('click',()=>location.assign('host.html'));
+document.querySelector('#closeModal').addEventListener('click',()=>modal.close());
+modal.addEventListener('click',event=>{if(event.target===modal)modal.close()});
+load();

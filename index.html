@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#1e3b30">
 <title>Human Again | Less internet. More life.</title>
-<meta name="description" content="Discover real experiences, real people and real connection. A concept for a phone-free experience marketplace.">
+<meta name="description" content="Discover real experiences, real people and real connection. Intentionally offline experiences hosted by local people.">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -16,14 +16,14 @@
 <section class="discover wrap" id="discover">
   <div class="section-top"><div><p class="eyebrow green">THE GOOD STUFF IS OFFLINE</p><h2>Go do something real.</h2></div><p>Intentionally offline experiences, hosted by people who love what they do.</p></div>
   <div class="filter-row"><div class="filters" aria-label="Filter experiences"><button class="selected" data-filter="all" aria-pressed="true">All experiences</button><button data-filter="Gather" aria-pressed="false">Gather</button><button data-filter="Explore" aria-pressed="false">Explore</button><button data-filter="Create" aria-pressed="false">Create</button></div><span class="location">Ontario, Canada</span></div>
-  <p class="demo">Concept preview · These are illustrative experiences, not live listings.</p>
+  <p id="marketStatus" class="demo" aria-live="polite">Loading upcoming experiences…</p>
   <div id="cards" class="cards"></div>
   <p id="result" class="sr-only" aria-live="polite"></p>
 </section>
 <section class="manifesto" id="about"><div class="wrap manifesto-inner"><div><p class="eyebrow">THE HUMAN AGAIN PHILOSOPHY</p><h2>Connection.<br>Not connectivity.</h2></div><div><p>We believe the best moments in life happen when you're fully in them. Human Again is a place to discover experiences built around presence, curiosity and genuine human connection.</p><p>No feed. No followers. No endless scrolling. Just a better reason to close your browser.</p><div class="principle"><span>Presence over performance.</span><span>Experiences over possessions.</span><span>Human connection over algorithms.</span></div></div></div></section>
 <section id="hosts" class="wrap host"><div class="host-image"><img src="assets/pottery.webp" alt="Hands shaping clay at a pottery workshop"></div><div class="host-text"><p class="eyebrow green">FOR THE PEOPLE WHO MAKE THINGS HAPPEN</p><h2>Don't just host.<br><em>Bring people together.</em></h2><p>Already hosting dinners, workshops, walks, concerts or retreats? Give your next experience an offline twist and become part of Human Again.</p><button class="button dark" id="hostButton">Become a host</button><p class="small">Independent hosts. Real places. Shared purpose.</p></div></section>
 </main>
-<footer><a class="logo" href="#">human<span>again</span><i>.</i></a><p>Real people. Real places. Real experiences.</p><span>humanagain.one · Concept preview</span></footer>
+<footer><a class="logo" href="#">human<span>again</span><i>.</i></a><p>Real people. Real places. Real experiences.</p><span>humanagain.one</span></footer>
 <dialog id="modal" aria-labelledby="modalTitle"><div class="modal-inner"><button aria-label="Close" class="close" id="closeModal">×</button><div id="modalBody"></div></div></dialog>
 <script src="app.js"></script>
 </body></html>

@@ -1,0 +1,24 @@
+{
+  "name": "humanagain-one",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.19" },
+  "scripts": {
+    "dev": "wrangler dev --env development",
+    "typecheck": "tsc --noEmit",
+    "test": "python3 -m unittest discover -s tests",
+    "db:local": "wrangler d1 migrations apply humanagain-development --local --env development"
+  },
+  "dependencies": {
+    "hono": "^4.10.0",
+    "qrcode-generator": "^2.0.4",
+    "stripe": "^23.3.0",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261214.1",
+    "@types/qrcode-generator": "^0.0.16",
+    "typescript": "^5.9.3",
+    "wrangler": "^4.173.1"
+  }
+}
