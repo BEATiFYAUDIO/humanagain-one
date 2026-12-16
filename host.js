@@ -3,7 +3,7 @@ const API='https://api.humanagain.one',message=document.querySelector('#message'
 const $=selector=>document.querySelector(selector),make=(tag,text)=>{const element=document.createElement(tag);if(text!==undefined)element.textContent=text;return element};
 async function api(path,method='GET',data){let response;try{response=await fetch(`${API}${path}`,{method,credentials:'include',cache:'no-store',headers:data?{'Content-Type':'application/json'}:{},body:data?JSON.stringify(data):undefined})}catch{throw Error('Could not reach Human Again. Check your connection and try again.')}const result=await response.json().catch(()=>({}));if(!response.ok){const error=Error(result.error||`Request failed (${response.status}). Please try again.`);error.verificationRequired=result.verificationRequired;throw error}return result}
 function report(error){message.textContent=error instanceof Error?error.message:String(error)}
-async function load(){try{const {user}=await api('/api/auth/me');if(user.role!=='host')throw Error('This account is not a host')}catch{$('#guestArea').hidden=false;$('#dashboard').hidden=true;return}$('#guestArea').hidden=true;$('#dashboard').hidden=false;const results=await Promise.allSettled([loadProfile(),loadOverview(),loadExperiences(),loadBookings(),loadCategories(),loadPayoutHistory()]);for(const result of results)if(result.status==='rejected')report(result.reason);await confirmPayoutLink()}
+async function load(){try{const {user}=await api('/api/auth/me');if(user.role!=='host')throw Error('This account is not a host')}catch{$('#guestArea').hidden=false;$('#dashboard').hidden=true;return}$('#guestArea').hidden=true;$('#dashboard').hidden=false;const results=await Promise.allSettled([loadProfile(),loadOverview(),loadExperiences(),loadBookings(),loadCategories(),loadPayoutHistory()]);for(const result of results)if(result.status==='rejected')report(result.reason)}
 let payoutVerified=false;
 async function loadProfile(){const {host}=await api('/api/host/profile');const form=$('#profileForm');$('#publicHostProfile').href=`host-profile?id=${encodeURIComponent(host.id)}`;form.elements.namedItem('displayName').value=host.display_name;form.elements.namedItem('bio').value=host.bio;form.elements.namedItem('businessName').value=host.business_name||'';let status,readiness=null;if(host.stripe_account_id&&host.account_model==='recipient'){try{readiness=await api('/api/host/stripe/readiness');status=readiness.onboardingMode==='none'?(readiness.ready?'Verified · bank deposits ready':readiness.requirementsDue?'Verification information required':'Verification in progress'):'Previous payout setup needs updating'}catch(error){status=error.message}}else status=host.stripe_account_id?'Previous payout setup needs updating':'Bank deposits not set up';payoutVerified=Boolean(readiness?.ready&&readiness.onboardingMode==='none');$('#stripeStatus').textContent=`Verification status: ${status}`;$('#payoutSetup').hidden=payoutVerified;$('#payoutComplete').hidden=!payoutVerified;$('#payoutPanel').classList.toggle('is-verified',payoutVerified);$('#verifiedBankSummary').textContent=payoutVerified?(readiness.bankAccount?`${readiness.bankAccount.currency} · Ending in ${readiness.bankAccount.last4}`:'Bank account details temporarily unavailable'):'';const badge=$('#hostApprovalBadge');badge.textContent=host.status==='approved'?'Approved':host.status==='suspended'?'Suspended':'Pending review';badge.dataset.status=host.status;$('#connectStripe').textContent=host.stripe_account_id?'Continue bank deposit setup':'Set up bank deposits';if(payoutVerified)$('#payoutActionStatus').textContent='';return payoutVerified;}
 function eventState(o){if(o.status==='cancelled')return 'Cancelled';if(o.status==='completed')return 'Completed';if(o.cancellation_requested_at)return 'Under review';if(o.completion_submitted_at)return 'Completion submitted';const now=Date.now(),start=Date.parse(o.starts_at),end=Date.parse(o.ends_at);if(now>=end)return 'Under review';if(now>=start)return 'In progress';if(o.reconfirmed_at)return 'Confirmed';if(start-now<=24*3600000)return 'Reconfirmation required';return 'Upcoming'}
@@ -21,10 +21,43 @@ $('#experienceForm').onsubmit=async event=>{event.preventDefault();const f=new F
 let onboarding=false,connectInstance;
 function loadConnectJs(){if(window.StripeConnect?.init)return Promise.resolve(window.StripeConnect);return new Promise((resolve,reject)=>{const script=document.createElement('script');script.src='https://connect-js.stripe.com/v1.0/connect.js';script.onload=()=>window.StripeConnect?.init?resolve(window.StripeConnect):reject(Error('Stripe setup did not load'));script.onerror=()=>reject(Error('Stripe setup could not load. Check your connection.'));document.head.append(script)})}
 async function openEmbeddedPayoutDetails(mode){const area=$('#embeddedOnboarding');if(!area.hidden){area.scrollIntoView({behavior:'smooth'});return}const initial=await api('/api/host/payouts/account-session','POST',{mode});const stripeConnect=await loadConnectJs();let firstSecret=initial.clientSecret;connectInstance=stripeConnect.init({publishableKey:initial.publishableKey,fetchClientSecret:async()=>{if(firstSecret){const secret=firstSecret;firstSecret=null;return secret}const next=await api('/api/host/payouts/account-session','POST',{mode});return next.clientSecret}});const element=connectInstance.create(mode==='manage'?'account-management':'account-onboarding');if(mode==='onboarding')element.setOnExit(async()=>{area.replaceChildren();area.hidden=true;const status=$('#payoutActionStatus');status.textContent='Verification submitted. Checking status…';try{const verified=await loadProfile();await loadPayoutHistory();if(!verified)status.textContent='Bank deposit setup saved. Stripe may still need to verify your details.'}catch(error){status.textContent=error.message}});if(element.setOnLoadError)element.setOnLoadError(()=>{$('#payoutActionStatus').textContent='The secure payout form could not load. Please try again.'});if(mode==='manage'){const close=make('button','Close payout details');close.type='button';close.className='button dark';close.onclick=async()=>{area.replaceChildren();area.hidden=true;await loadProfile().catch(report)};area.replaceChildren(close,element)}else area.replaceChildren(element);area.hidden=false;area.scrollIntoView({behavior:'smooth'});$('#payoutActionStatus').textContent=mode==='manage'?'Your payout details are open below.':'Complete the secure form below. Your bank and identity details go directly to Stripe.'}
-async function startPayoutSetup(){if(onboarding)return;onboarding=true;const mode=payoutVerified?'manage':'onboarding',button=$(mode==='manage'?'#managePayout':'#connectStripe'),status=$('#payoutActionStatus');button.disabled=true;button.textContent='Preparing…';status.setAttribute('role','status');status.textContent=mode==='manage'?'Opening payout details…':'Preparing secure bank deposit setup…';try{await openEmbeddedPayoutDetails(mode)}catch(error){if(error.verificationRequired){try{const result=await api('/api/host/payouts/verify/request','POST',{});status.textContent=`A confirmation email was sent to ${result.recipient}. Open its link in this browser to manage payout details.`}catch(requestError){status.textContent=requestError.message}}else{status.textContent=error.message}status.setAttribute('role','alert')}finally{button.disabled=false;button.textContent=mode==='manage'?'Manage payout details':'Continue bank deposit setup';onboarding=false}}
-async function confirmPayoutLink(){const url=new URL(location.href),token=url.searchParams.get('payout_verify');if(!token)return;url.searchParams.delete('payout_verify');history.replaceState(null,'',url);const status=$('#payoutActionStatus');try{await api('/api/host/payouts/verify/confirm','POST',{token});status.textContent='Email confirmed. Opening secure payout details…';await startPayoutSetup()}catch(error){status.textContent=payoutVerified?'':error.message;if(!payoutVerified)status.setAttribute('role','alert')}}
-$('#connectStripe').onclick=startPayoutSetup;
-$('#managePayout').onclick=startPayoutSetup;
+let pendingPayoutMode=null;
+async function requestPayoutCode(mode){
+  if(onboarding)return;
+  onboarding=true;
+  const button=$(mode==='manage'?'#changeBankAccount':'#connectStripe'),status=$('#payoutActionStatus');
+  button.disabled=true;
+  status.textContent='Sending a verification code…';
+  try{
+    const result=await api('/api/host/payouts/verify/request','POST',{});
+    pendingPayoutMode=mode;
+    $('#payoutCodeForm').hidden=false;
+    $('#payoutCode').value='';
+    status.textContent=`Enter the eight-digit code sent to ${result.recipient}. It expires in 15 minutes.`;
+    $('#payoutCode').focus();
+  }catch(error){status.setAttribute('role','alert');status.textContent=error.message}
+  finally{button.disabled=false;onboarding=false}
+}
+$('#connectStripe').onclick=()=>requestPayoutCode('onboarding');
+$('#managePayout').onclick=()=>{const settings=$('#payoutSettings');settings.hidden=!settings.hidden;$('#managePayout').textContent=settings.hidden?'Manage payout details':'Close payout details';if(!settings.hidden)settings.scrollIntoView({behavior:'smooth',block:'nearest'})};
+$('#changeBankAccount').onclick=()=>requestPayoutCode('manage');
+$('#payoutCodeForm').onsubmit=async event=>{
+  event.preventDefault();
+  if(onboarding||!pendingPayoutMode)return;
+  onboarding=true;
+  const button=$('#confirmPayoutCode'),status=$('#payoutActionStatus'),mode=pendingPayoutMode;
+  button.disabled=true;
+  status.textContent='Verifying code…';
+  try{
+    await api('/api/host/payouts/verify/confirm','POST',{code:$('#payoutCode').value.trim()});
+    $('#payoutCodeForm').hidden=true;
+    $('#payoutCode').value='';
+    pendingPayoutMode=null;
+    status.textContent='Verified. Opening secure payout details…';
+    await openEmbeddedPayoutDetails(mode);
+  }catch(error){status.setAttribute('role','alert');status.textContent=error.message}
+  finally{button.disabled=false;onboarding=false}
+};
 $('#logout').onclick=async()=>{await api('/api/auth/logout','POST',{});location.reload()};
 $('#checkinOccurrence').onchange=()=>loadAttendees().catch(report);
 $('#checkinButton').onclick=async()=>{try{await api(`/api/host/occurrences/${$('#checkinOccurrence').value}/checkin`,'POST',{reference:$('#checkinReference').value.trim()});message.textContent='Ticket checked in.';$('#checkinReference').value='';loadAttendees()}catch(error){report(error)}};

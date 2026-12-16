@@ -181,25 +181,27 @@ app.post('/api/host/payouts/verify/request',csrf,rateLimit('payout-stepup-host',
   if(!hostId)return c.json({error:'Host profile not found'},403);
   const row=await c.env.DB.prepare('SELECT u.email FROM hosts h JOIN users u ON u.id=h.user_id WHERE h.id=?').bind(hostId).first<{email:string}>();
   if(!row)return c.json({error:'Host profile not found'},404);
-  const token=randomToken(), challengeId=id('payoutverify');
+  const code=String(crypto.getRandomValues(new Uint32Array(1))[0]%100_000_000).padStart(8,'0'),challengeId=id('payoutverify');
   await c.env.DB.batch([
     c.env.DB.prepare('UPDATE payout_stepup_challenges SET used_at=CURRENT_TIMESTAMP WHERE host_id=? AND session_hash=? AND used_at IS NULL').bind(hostId,sessionHash),
-    c.env.DB.prepare("INSERT INTO payout_stepup_challenges(id,host_id,session_hash,token_hash,expires_at) VALUES(?,?,?,?,datetime('now','+15 minutes'))").bind(challengeId,hostId,sessionHash,await hash(token))
+    c.env.DB.prepare("INSERT INTO payout_stepup_challenges(id,host_id,session_hash,token_hash,expires_at) VALUES(?,?,?,?,datetime('now','+15 minutes'))").bind(challengeId,hostId,sessionHash,await hash(`${challengeId}:${sessionHash}:${code}`))
   ]);
   await c.env.DB.prepare("DELETE FROM email_outbox WHERE status IN ('pending','failed') AND dedupe_key IN (SELECT 'payout-stepup:'||id FROM payout_stepup_challenges WHERE host_id=? AND session_hash=? AND used_at IS NOT NULL)").bind(hostId,sessionHash).run();
-  await queueEmail(c.env,`payout-stepup:${challengeId}`,row.email,'payout-stepup',{url:`${c.env.FRONTEND_ORIGIN}/host.html?payout_verify=${encodeURIComponent(token)}`});
+  await queueEmail(c.env,`payout-stepup:${challengeId}`,row.email,'payout-stepup',{code});
   await audit(c.env,c.get('user').id,'payout.stepup.request','host',hostId);
   const delivery=await deliverEmailNow(c.env,`payout-stepup:${challengeId}`);
   if(!delivery.accepted)return c.json({error:'The confirmation email could not be sent. Human Again will retry delivery automatically; please try again later if it does not arrive.',delivery:'failed',recipient:row.email},503);
   return c.json({ok:true,delivery:'accepted',recipient:row.email});
 });
-app.post('/api/host/payouts/verify/confirm',csrf,async c=>{
-  const parsed=z.object({token:z.string().min(32).max(256)}).strict().safeParse(await c.req.json().catch(()=>null));
-  if(!parsed.success)return c.json({error:'Invalid verification link'},400);
+app.post('/api/host/payouts/verify/confirm',csrf,rateLimit('payout-stepup-confirm-host',5,900,c=>c.get('user').hostId||c.get('user').id),async c=>{
+  const parsed=z.object({code:z.string().regex(/^\d{8}$/)}).strict().safeParse(await c.req.json().catch(()=>null));
+  if(!parsed.success)return c.json({error:'Enter the eight-digit verification code'},400);
   const sessionHash=await hash(getCookie(c,'ha_session')||''),hostId=c.get('user').hostId;
   if(!hostId)return c.json({error:'Host profile not found'},403);
-  const result=await c.env.DB.prepare("UPDATE payout_stepup_challenges SET used_at=CURRENT_TIMESTAMP WHERE token_hash=? AND host_id=? AND session_hash=? AND used_at IS NULL AND expires_at>CURRENT_TIMESTAMP RETURNING id").bind(await hash(parsed.data.token),hostId,sessionHash).first<{id:string}>();
-  if(!result)return c.json({error:'Verification link expired or opened in another browser. Request a new link.'},400);
+  const challenge=await c.env.DB.prepare("SELECT id FROM payout_stepup_challenges WHERE host_id=? AND session_hash=? AND used_at IS NULL AND expires_at>CURRENT_TIMESTAMP ORDER BY created_at DESC,rowid DESC LIMIT 1").bind(hostId,sessionHash).first<{id:string}>();
+  if(!challenge)return c.json({error:'Verification code expired. Request a new code.'},400);
+  const result=await c.env.DB.prepare("UPDATE payout_stepup_challenges SET used_at=CURRENT_TIMESTAMP WHERE id=? AND token_hash=? AND host_id=? AND session_hash=? AND used_at IS NULL AND expires_at>CURRENT_TIMESTAMP RETURNING id").bind(challenge.id,await hash(`${challenge.id}:${sessionHash}:${parsed.data.code}`),hostId,sessionHash).first<{id:string}>();
+  if(!result)return c.json({error:'Incorrect verification code. Check the email and try again.'},400);
   await c.env.DB.prepare("INSERT INTO payout_stepup_authorizations(session_hash,host_id,expires_at) VALUES(?,?,datetime('now','+10 minutes')) ON CONFLICT(session_hash) DO UPDATE SET host_id=excluded.host_id,expires_at=excluded.expires_at,created_at=CURRENT_TIMESTAMP").bind(sessionHash,hostId).run();
   await audit(c.env,c.get('user').id,'payout.stepup.confirm','host',hostId);
   return c.json({ok:true});
@@ -227,7 +229,7 @@ app.post('/api/host/payouts/account-session',csrf,async c=>{
   if(!hostId)return c.json({error:'Host profile not found'},403);
   const sessionHash=await hash(getCookie(c,'ha_session')||'');
   const authorized=await c.env.DB.prepare('SELECT 1 FROM payout_stepup_authorizations WHERE session_hash=? AND host_id=? AND expires_at>CURRENT_TIMESTAMP').bind(sessionHash,hostId).first();
-  if(!authorized)return c.json({error:'Confirm your email before changing payout details',verificationRequired:true},428);
+  if(!authorized)return c.json({error:'Verify the inline code before changing payout details',verificationRequired:true},428);
   if(!c.env.STRIPE_PUBLISHABLE_KEY?.startsWith('pk_test_'))return c.json({error:'Sandbox embedded payouts are not configured yet'},503);
     const host=await c.env.DB.prepare('SELECT h.status,h.display_name,h.bio,h.business_name,u.email,a.stripe_account_id,a.account_model FROM hosts h JOIN users u ON u.id=h.user_id LEFT JOIN connected_accounts a ON a.host_id=h.id WHERE h.id=?').bind(hostId).first<{status:string;display_name:string;bio:string;business_name:string|null;email:string;stripe_account_id:string|null;account_model:string|null}>();
     if(!host||host.status==='suspended')return c.json({error:'Host unavailable'},403);

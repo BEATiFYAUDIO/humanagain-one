@@ -30,5 +30,9 @@
 .payout-panel.is-verified #payoutActionStatus:not(:empty){padding:10px 0;color:var(--muted)}
 .payout-panel.is-verified #embeddedOnboarding{background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:8px;margin:12px 0;padding:12px}
 .payout-panel.is-verified #embeddedOnboarding .button{margin:0 0 12px}
+.payout-settings,.payout-code-form{background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:15px;margin:0 0 18px}
+.payout-settings p{color:var(--muted);font-size:14px;margin:0 0 8px}
+.payout-settings .button,.payout-code-form .button{margin-top:8px}
+.payout-code-form label{margin-top:0}
 .account-page .price-help{color:var(--muted);font-size:13px;margin:-7px 0 8px}
 @media(max-width:760px){#dashboard>.dashboard-grid:first-child{grid-template-columns:1fr}}
